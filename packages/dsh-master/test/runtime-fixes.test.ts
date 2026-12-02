@@ -135,4 +135,34 @@ describe('③ 守卫的路径段名规则不误拦同名目录', () => {
   it('没展开的变量拼状态目录 ⇒ 照旧拦', () => {
     expect(decide(`$p='${HOME}\\.dsh'; New-Item -ItemType Directory -Force -Path "$p\\dsh-master\\z"`)).toMatch(/状态目录/)
   })
+
+  // 真在 Linux / macOS 上跑的时候，状态目录是 posix 路径；那台机器上的行为也得对。
+  it('posix 路径的主机：真写照旧拦、同名目录照旧放行', () => {
+    const P = path.posix
+    const phome = '/home/u'
+    const pstate = `${phome}/.dsh/dsh-master`
+    const pproj = '/work/proj'
+    const pprojState = `${pproj}/.dsh-master`
+    const pcfg = {
+      protectedPaths: [pstate, pprojState],
+      allowPaths: [`${pprojState}/out`],
+      secretPaths: [], credentialPaths: [],
+      env: { HOME: phome },
+      pathImpl: P,
+    }
+    const pdecide = (command: string, tool = 'pwsh') =>
+      guardDecision({ name: tool, args: { command }, role: 'exec', cwd: pproj }, pcfg)
+    // 真写 ⇒ 拦（pwsh 和 bash 都要）
+    expect(pdecide(`Set-Content -Path '${pstate}/x.txt' -Value 'hi'`)).toMatch(/状态目录/)
+    expect(pdecide(`Set-Content -Path '${pprojState}/docs/tasks/T016.md' -Value 'x'`)).toMatch(/状态目录/)
+    expect(pdecide(`echo hi > '${pstate}/x.txt'`, 'bash')).toMatch(/状态目录/)
+    expect(pdecide(`echo hi > '${pprojState}/docs/tasks/T016.md'`, 'bash')).toMatch(/状态目录/)
+    // 产物目录是放行的 ⇒ 不拦
+    expect(pdecide(`Get-Content '${pprojState}/out/T012/g3/x.png'`)).toBeUndefined()
+    expect(pdecide(`Remove-Item '${pprojState}/out/T012/g3/x.png' -Force`)).toBeUndefined()
+    // 同名的别处 ⇒ 不拦
+    expect(pdecide(`Get-Content '${phome}/.dsh/profiles/desktop/node_modules/dsh-master/lib/index.js'`)).toBeUndefined()
+    expect(pdecide(`curl -s 'http://127.0.0.1:64832/api/dsh-master/sessions'`)).toBeUndefined()
+    expect(pdecide(`cat '${phome}/.dsh/profiles/desktop/node_modules/dsh-master/lib/index.js'`, 'bash')).toBeUndefined()
+  })
 })
