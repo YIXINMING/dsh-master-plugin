@@ -95,6 +95,8 @@ describe('② 巡检报「就绪等验收太久」', () => {
 })
 
 describe('③ 守卫的路径段名规则不误拦同名目录', () => {
+  // 用 path.win32 跑，所以在 Mac / Linux 上也按 Windows 路径的规则测（同 g16-windows.test.ts）。
+  const W = path.win32
   const HOME = 'C:\\Users\\Administrator'
   const stateDir = `${HOME}\\.dsh\\dsh-master`
   const proj = 'E:\\work\\混凝土梁板识别_Tekla'
@@ -103,7 +105,8 @@ describe('③ 守卫的路径段名规则不误拦同名目录', () => {
     protectedPaths: [stateDir, projState],
     allowPaths: [`${projState}\\out`],
     secretPaths: [], credentialPaths: [],
-    env: { HOME },
+    env: { HOME, USERPROFILE: HOME },
+    pathImpl: W,
   }
   const decide = (command: string) => guardDecision({ name: 'pwsh', args: { command }, role: 'exec', cwd: proj }, cfg)
 
