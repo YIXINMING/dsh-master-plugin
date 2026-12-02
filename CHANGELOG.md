@@ -2,6 +2,77 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.5
+
+### Added
+- **The master picks a model per member.** `master_spawn` takes an optional `model` (`provider/model`), and the new
+  `master_models` tool lists what the master may choose from — the models you authorised under
+  **Settings → Subagent → model selection** (`subagent-model-selection-settings`). The master is told to match the model
+  to the work, so members no longer all run on one model. A model outside the authorised list is refused and the allowed
+  ones are named. Without `model` a member keeps the master's model.
+  The selection is applied per session with `agent.model.select()`. `sessionController.selectModel()` is *not* used on
+  purpose: it also stores the choice as the **global** default model (`agentDefaultModel.saveSelection`), which would
+  change your default every time the master spawned a member.
+  The authorised list is read live from the host, so edits on the Plugins page take effect without a restart.
+
+### Fixed
+- **A member's report no longer walks a task's gate backwards.** `master_report` wrote the gate named in the report into
+  the task row, so a member that reported an *older* gate (finishing the previous one, reporting the wrong one) moved
+  the task back to it. The board then showed the wrong current gate, and the next `master_review` recorded its verdict
+  against the wrong gate. Only `master_dispatch` and `master_review` move the gate now; a report still records the gate it
+  mentions in the event and the task spec.
+- **Patrol reports a member waiting for a review that never comes.** Patrol looked for members that stopped reporting,
+  so a member that reported "ready" and then waited was never seen — the task sat in `待验收` with no review and patrol
+  stayed silent (one task collected 39 "ready" reports and 0 reviews). Patrol now also reports a task that has been
+  waiting for a review for `patrol.reviewStallMs` (default 45 minutes). Setting it to `0` turns this off.
+
+### Changed
+- **The state-folder guard no longer refuses read-only commands because of an unrelated folder of the same name.** The
+  guard matched a path *segment* named like the state folder, so `node_modules\dsh-master` (the plugin itself),
+  `/api/dsh-master/...` (an HTTP route) and `packages\dsh-master` (a source tree) were treated as the state folder. It now
+  only matches the parent folder name together with the target name, or a path assembled at run time. Writing into the
+  state folder, and paths built from variables, are still refused.
+
+### Unchanged
+- No database migration.
+- The member's own subagents still cannot pick a model on their own — that is the host's `subagent-model-selection`
+  setting, not this plugin's.
+
+---
+
+# 更新记录
+
+更早的版本（0.1.0 – 0.2.3）：见各个 [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases) 的说明。
+
+## 0.2.5
+
+### 新增
+- **总管给每个成员挑模型。** `master_spawn` 多了一个可选参数 `model`（`provider/model`），新增 `master_models` 工具列出
+  总管可以挑的模型 —— 就是你在 **设置 → 子智能体 → 模型选择**（`subagent-model-selection-settings`）里授权的那些。
+  守则里也写了要按活的大小挑，成员不再全用同一个模型。挑清单外的会被拒并列出可选的；不写 `model` 就跟随总管。
+  选模型用的是 `agent.model.select()`，**故意不用** `sessionController.selectModel()`：后者还会把这次选择存成
+  **全局默认模型**（`agentDefaultModel.saveSelection`），总管每派一个成员就会改掉你的默认模型。
+  授权清单是每次实时读宿主的，在插件页改完不用重启就生效。
+
+### 修好
+- **成员回报不会再把任务的闸门拉回去。** `master_report` 会把回报里写的闸门写进任务行，成员回报旧闸门（补做上一闸、
+  报错了）任务就退回去了：看板显示的当前闸门是错的，下一次 `master_review` 也会把验收记到错的闸门上。现在只有
+  `master_dispatch` 和 `master_review` 推进闸门；回报里提到的闸门照样记进事件和任务书。
+- **巡检会报「成员等验收等了很久没人管」。** 以前巡检只看「多久没回报」，成员报完就绪然后等着的情况反而不算停滞，
+  任务一直卡在「待验收」而巡检全程不吭声（实测有一件任务收了 39 次「就绪」、0 次验收）。现在多了一项：任务等验收超过
+  `patrol.reviewStallMs`（默认 45 分钟）就报出来。设成 `0` 可以关掉。
+
+### 改动
+- **守卫不再因为「同名的别的目录」拦下只读命令。** 以前守卫按路径段名匹配，同名的 `node_modules\dsh-master`（插件自己）、
+  `/api/dsh-master/...`（HTTP 路由）、`packages\dsh-master`（源码树）都被当成了状态目录。现在只认「上级目录名 + 目标名」
+  这一对，或者运行时拼出来的路径。往状态目录里写、变量拼出来的路径，照旧拦。
+
+### 没变的
+- 不用迁移数据库。
+- 成员自己开的子代理仍然不能自己挑模型 —— 那是宿主的 `subagent-model-selection` 设置，不是这个插件管的事。
+
+---
+
 ## 0.2.4
 
 ### Security

@@ -58,9 +58,15 @@ export const REPORT_BODY_MAX = 1500
 const clipBody = (body: string) => body.length > REPORT_BODY_MAX ? `${body.slice(0, REPORT_BODY_MAX)}…\n（正文 ${body.length} 字，这里截断到前 ${REPORT_BODY_MAX} 字；全文在看板这件任务的时间线和任务书「执行回报」里）` : body
 
 export type LiveStatus = 'running' | 'idle' | 'cold'
+/** 一条被授权的模型路由（宿主设置里勾选的）。 */
+export interface AllowedRoute { provider: string; model: string }
+/** 授权路由 + 宿主目录里的显示名（给总管挑模型时看）。 */
+export interface ModelChoice extends AllowedRoute { name?: string | undefined; description?: string | undefined }
 export interface SessionPort {
   /** preset：权限预设（G6-4 项目成员默认「工作区内修改」）；不给就用插件配置的默认值。 */
-  ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined }): Promise<void>
+  ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined }): Promise<void>
+  /** 宿主授权可挑的模型（设置 → 子智能体 → 模型选择里勾的那些）。没授权就空数组。 */
+  allowedModels(): Promise<ModelChoice[]>
   status(id: string): LiveStatus
   lastAssistantText(id: string): Promise<string | undefined>
 }
@@ -238,11 +244,13 @@ export class Core {
   // ---------------- 总管工具 ----------------
   private masterTools(): ToolSpec[] {
     return [
-      { name: 'master_spawn', description: `新建（或确认已存在）一个执行会话，加入花名册。会话 ID 为 ${this.memberPrefix}<name>，永久不变；之后派活即唤醒。${this.opts.projectRoot ? `工作目录固定是项目根 ${this.opts.projectRoot}。` : ''}`,
+      { name: 'master_spawn', description: `新建（或确认已存在）一个执行会话，加入花名册。会话 ID 为 ${this.memberPrefix}<name>，永久不变；之后派活即唤醒。${this.opts.projectRoot ? `工作目录固定是项目根 ${this.opts.projectRoot}。` : ''}可选 model 给这个成员指定模型（只能挑宿主授权清单里的，见 master_models）；不写就跟随总管。`,
         parameters: this.opts.projectRoot
-          ? schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 docs、ui'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）') }, ['name', 'title'])
-          : schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 3d、temp'), cwd: S('执行会话的工作目录（绝对路径，必须存在）'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）') }, ['name', 'cwd', 'title']),
+          ? schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 docs、ui'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）'), model: S('这个成员用哪个模型（授权清单里的，如 wb-proxy/space-bunny；可选）') }, ['name', 'title'])
+          : schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 3d、temp'), cwd: S('执行会话的工作目录（绝对路径，必须存在）'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）'), model: S('这个成员用哪个模型（授权清单里的，如 wb-proxy/space-bunny；可选）') }, ['name', 'cwd', 'title']),
         run: (a, caller) => this.spawn(obj(a), caller) },
+      { name: 'master_models', description: '列出能给成员挑的模型（宿主授权清单：设置 → 子智能体 → 模型选择里勾的那些）。给成员指定不同模型前先看这里。',
+        parameters: schema({}, []), run: async () => ({ models: await this.port.allowedModels() }) },
       { name: 'master_dispatch', description: '给执行会话派一件任务（轻任务 L<月日>-<序号> 或重任务 T<三位数>）。重任务必须给闸门、预计耗时、产物目录、续跑方式。同样的派活重复调用不会重复投递。',
         parameters: schema({ task: S('任务 ID：T005 或 L1103-1'), kind: S('light 或 heavy', { enum: ['light', 'heavy'] }), title: S('一句话标题'), to: S('执行会话 ID 或名字'), gate: S('重任务当前闸门，如 G1'), text: S('派活说明（要自足，执行会话看不到你和用户的对话）'),
           expected: S('重任务：预计耗时'), output: S('重任务：产物目录'), resume: S('重任务：续跑方式（断了从哪接着做）'),
@@ -374,16 +382,31 @@ export class Core {
     const handbook = str(a, 'handbook') ?? null
     const purpose = str(a, 'purpose', { max: 80 })
     if (!path.isAbsolute(cwd) || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new ToolInputError(`cwd 必须是存在的绝对路径目录：${cwd}`)
+    const model = await this.resolveModel(str(a, 'model'))
     const id = this.memberPrefix + name
     const now = this.clock()
     const existed = this.store.getSession(id)
     this.store.upsertSession({ id, role: 'exec', title, cwd, handbook, created_at: existed?.created_at ?? bjtIso(now) })
     if (purpose) this.store.setMeta(`purpose:${id}`, purpose)
     if (wt) this.store.setMeta(`worktree:${id}`, wt)
+    if (model) this.store.setMeta(`model:${id}`, JSON.stringify(model))
     this.store.addEvent({ at: bjtIso(now), session: id, type: existed ? 'session/reopened' : 'session/spawned', data: { by: caller, cwd, title } })
-    await this.port.ensureSession({ id, cwd, title, role: 'exec', preset: root ? (this.opts.memberPreset ?? 'workspace-write') : undefined })
+    await this.port.ensureSession({ id, cwd, title, role: 'exec', preset: root ? (this.opts.memberPreset ?? 'workspace-write') : undefined, model })
     this.ensureHandbook(id)
-    return { id, status: this.port.status(id), existed: Boolean(existed), ...(wt ? { worktree: wt } : {}), ...(this.opts.mem ? { handbook: this.opts.mem.docs.abs(this.handbookFile(id, handbook)) } : {}) }
+    return { id, status: this.port.status(id), existed: Boolean(existed), ...(model ? { model } : {}), ...(wt ? { worktree: wt } : {}), ...(this.opts.mem ? { handbook: this.opts.mem.docs.abs(this.handbookFile(id, handbook)) } : {}) }
+  }
+
+  /**
+   * 把总管给的 model 解析成一条被授权的路由。
+   * 只认宿主授权清单里的（设置 → 子智能体 → 模型选择里勾的那些）；没授权就不给挑。
+   */
+  private async resolveModel(raw: string | undefined): Promise<AllowedRoute | undefined> {
+    if (raw === undefined) return undefined
+    const allowed = await this.port.allowedModels()
+    if (!allowed.length) throw new ToolInputError('宿主没有授权可挑的模型：去设置 → 子智能体 → 模型选择里勾几个（或在插件配置里写 modelCatalog）。现在不能给成员指定模型。')
+    const hit = allowed.find(c => c.model === raw || `${c.provider}/${c.model}` === raw)
+    if (!hit) throw new ToolInputError(`模型 ${raw} 不在授权清单里。可选：${allowed.map(c => `${c.provider}/${c.model}`).join('、')}`)
+    return { provider: hit.provider, model: hit.model }
   }
 
   async dispatch(a: Record<string, unknown>, caller: string) {
@@ -460,7 +483,15 @@ export class Core {
   sessions() {
     const tasks = this.store.listTasks()
     return this.store.listSessions().map(s => ({ id: s.id, role: s.role, title: s.title, cwd: s.cwd, status: s.status, live: this.port.status(s.id),
+      ...(this.modelOf(s.id) ? { model: this.modelOf(s.id) } : {}),
       tasks: tasks.filter(t => t.owner === s.id && t.state !== '完成').map(t => ({ id: t.id, state: t.state, gate: t.gate })) }))
+  }
+
+  /** 这个会话被指定的模型（master_spawn 传的），没有就 undefined。 */
+  private modelOf(id: string): AllowedRoute | undefined {
+    const raw = this.store.getMeta(`model:${id}`)
+    if (!raw) return undefined
+    try { const v = JSON.parse(raw); return typeof v?.provider === 'string' && typeof v?.model === 'string' ? { provider: v.provider, model: v.model } : undefined } catch { return undefined }
   }
 
   async close(a: Record<string, unknown>, caller: string) {
@@ -712,7 +743,7 @@ export class Core {
       const r = this.enqueue({ key: `report:${task}:${state}:${hash(action + '\n' + (ask ?? '') + '\n' + body)}`, from: caller, to: this.masterId, task, mode: quiet ? 'inject' : 'followup',
         text: `${lateNote}${body ? `${line}\n${clipBody(body)}` : line}${!closed && cur.kind === 'light' && state === '完成' ? `\n\n【轻任务 ${task} 已按「完成」结案。你核对完产物后用 master_review 记一笔（通过 / 打回），看板时间线上才看得到验收】` : ''}`, summary: closed ? `迟到回报 ${line}` : line, label: closed ? '已结案任务的迟到回报' : '回报' })
       if (r.status === 'queued') {
-        if (!closed) this.store.updateTask(task, { state: taskState, gate }, at)
+        if (!closed) this.store.updateTask(task, { state: taskState, gate: this.taskGateFor(task, cur.gate, gate) }, at)
         this.store.addEvent({ at, task, session: caller, type: closed ? 'task/late-report' : 'task/report', data: { state, gate, line, body, ...(closed ? { taskState: cur.state } : {}) } })
       }
       return r
@@ -721,6 +752,26 @@ export class Core {
     if (result.status === 'queued') this.appendSpec(task, 'report', `${closed ? '- （迟到回报，不改状态）' + line.slice(0) : `- ${line}`}${body ? `\n${body.split('\n').map(l => '  ' + l).join('\n')}` : ''}`)
     this.renderBoard()
     return { line, taskState, ...(closed ? { late: true, note: `${task} 已结案（${cur.state}），这条回报已记录但不改状态` } : {}), ...result }
+  }
+
+  /**
+   * 回报里的闸门不能把任务拉回上一闸。
+   * 派活（master_dispatch）和验收（master_review）才推进闸门；成员回报只是「我停在哪个闸门」，
+   * 报旧闸门（补做上一闸、串台）不该把任务书的当前闸门退回去——退回去了看板会显示错的当前闸门，
+   * 下一次验收也会记到错的闸门上。
+   * 闸门编号按任务书里的定义顺序比；没定义闸门的任务（轻任务）按原样记。
+   */
+  private taskGateFor(task: string, current: string | null | undefined, reported: string | null | undefined): string | null | undefined {
+    if (!reported) return current ?? null
+    if (!current || current === reported) return reported
+    const defs = this.store.gatesFor(task)
+    if (!defs.length) return reported
+    const order = defs.map(d => d.gate)
+    const cur = order.indexOf(current)
+    const rep = order.indexOf(reported)
+    // 报的是已定义过的旧闸门 ⇒ 不动当前闸门；其余（当前闸门没定义 / 报的是新闸门）照记
+    if (cur >= 0 && rep >= 0 && rep < cur) return current
+    return reported
   }
 
   private requireTask(task: string): TaskRow {

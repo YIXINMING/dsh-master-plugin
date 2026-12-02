@@ -60,6 +60,7 @@ export function rolePrompt(role: Role, sessionId: string, handbook?: string, mas
 - 重任务：编号 T<三位数>；先 task_spec_write 写任务书（开始、预计耗时、产物目录、续跑方式、目标、要读的、交付物、验收标准、红线），再 master_dispatch 并给当前闸门。执行会话每到闸门回报「就绪」后停下等你验收，不许越过闸门。
 - master_spawn 建执行会话（ID 见工具说明，永久不变，派活即唤醒）；master_sessions 看花名册和在途任务。
 - 成员只能用 master_spawn 建：用户在界面里手工建的会话、自己选了「dsh-master 执行会话」预设的会话都不会进花名册，你也接管不了；要成员就 master_spawn。
+- 给成员挑模型：master_models 看宿主授权清单里有哪些模型（设置 → 子智能体 → 模型选择里勾的那些），master_spawn 时用 model 指定（provider/model，如 wb-proxy/space-bunny）。不写 model 就跟随总管当前用的模型。按活的大小挑：重的、要推理的活挑强的，琐碎的活挑快的，别所有成员都用同一个模型。
 
 ## 怎么验收
 - 不采信汇报，看产物：跑测试并反向验证、自己数数字、看文件。结论用 master_review：通过 / 打回（打回要逐条写具体问题）；整个任务完成用 final=true，并检查执行会话的手册有没有写进这次的新经验。

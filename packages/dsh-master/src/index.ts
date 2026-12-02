@@ -63,7 +63,7 @@ export interface Config {
   sessionModel?: { provider: string; model: string }
   rate?: { perMinute?: number; maxBytes?: number; maxAttempts?: number; backoffMs?: number }
   /** 巡检间隔（默认 10 分钟）、停滞阈值（默认 2 小时）、单轮过长阈值（默认 1 小时）。 */
-  patrol?: { intervalMs?: number; stallMs?: number; longRunMs?: number; firstBackupMs?: number; waitMs?: number; rescanMs?: number; heavyStuckMs?: number }
+  patrol?: { intervalMs?: number; stallMs?: number; longRunMs?: number; firstBackupMs?: number; waitMs?: number; rescanMs?: number; heavyStuckMs?: number; reviewStallMs?: number }
   /** G14 ⑤：重活排第一的够不着时先跑后面够得着的（默认开） */
   heavySkipAhead?: boolean
   /** ctx.schedule 绑总管的保底巡检间隔（秒，默认 6 小时；0 关闭）。 */
@@ -200,7 +200,7 @@ export function apply(ctx: any, config: Config = {}): void {
     u.attrib = new Attribution(store, u.core, systemClock)
     // 等你点：旧单元报不在任何项目里的会话（和以前一样），项目单元只报自己的
     const mine = () => waiting.list().filter(w => { const o = unitOf(w.session); return project ? o === u : (!o || o === u) })
-    u.patrol = new Patrol(store, u.core, mem, systemClock, { stallMs: pc.stallMs ?? 2 * 3600_000, longRunMs: pc.longRunMs ?? 3600_000, backupDir, waiting: mine, waitMs: pc.waitMs,
+    u.patrol = new Patrol(store, u.core, mem, systemClock, { stallMs: pc.stallMs ?? 2 * 3600_000, longRunMs: pc.longRunMs ?? 3600_000, backupDir, waiting: mine, waitMs: pc.waitMs, reviewStallMs: pc.reviewStallMs ?? 45 * 60_000,
       heavy: () => ({ jobs: heavy.jobs(), free: heavy.memory().free_gb }), heavyStuckMs: pc.heavyStuckMs })
     u.panel = new PanelService(store, u.core, u.attrib, ports, systemClock)
     store.addEvent({ at: bjtIso(systemClock()), type: 'plugin/start', data: { pid: process.pid, stateDir, unit: key, pending: store.deliveriesByState('pending').length } })

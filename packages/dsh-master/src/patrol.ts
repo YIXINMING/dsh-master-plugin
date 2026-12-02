@@ -18,6 +18,8 @@ export const DIRECT_WINDOW_MS = 24 * 3600_000
 export const DIRECT_NOREPLY_MS = 30 * 60_000
 export const DIRECT_KEYWORDS = /发布|推送|push|上线|发出去|提交|commit|删除|删掉|删了|叫停|停下|停一下|先别|别做|不做了|不要做|改方向|换个方向|撤回|回滚/i
 export interface PatrolOptions { stallMs: number; longRunMs: number; backupDir?: string; keepBackups?: number
+  /** 「就绪」等验收超过这么久还没 master_review ⇒ 报出来（默认 45 分钟）。0 = 不报。 */
+  reviewStallMs?: number
   /** G5-E：在等用户点（审批 / 选择题）的会话；超过 waitMs（默认 10 分钟）报出来 */
   waiting?: () => Array<{ session: string; kind: 'approval' | 'question'; label: string; since: number }>; waitMs?: number
   /** 已结任务最近几天还有 devlog 才参与关联（默认 7） */
@@ -40,6 +42,19 @@ export class Patrol {
       }
       if (this.core.port.status(s.id) === 'running' && turn?.started_ms && now - turn.started_ms > this.opts.longRunMs)
         out.push({ key: `long-run:${s.id}:${turn.started_ms}`, text: `${s.id} 这一轮已经跑了 ${min(now - turn.started_ms)} 分钟` })
+    }
+    // 待验收没人管：成员报「就绪」后停了，总管一直没验收 ⇒ 任务一直卡在待验收。
+    // 上面的 stalled 看的是「多久没回报」，成员报完就停 ⇒ 一直在回报、永远不stalled，漏掉这一类。
+    const reviewStall = this.opts.reviewStallMs ?? 45 * 60_000
+    if (reviewStall > 0) for (const t of this.store.listTasks().filter(x => x.state === '待验收')) {
+      const since = Date.parse(t.updated_at) || 0
+      if (!since || now - since < reviewStall) continue
+      const reported = this.store.events({ task: t.id, type: 'task/report' }).at(-1)
+      const reviewed = this.store.events({ task: t.id, type: 'task/reviewed' }).at(-1)
+      // 回报之后没有验收记录（或验收更早）⇒ 没人处理这份就绪
+      if (reviewed && Date.parse(reviewed.at) >= since) continue
+      const line = reviewed ? '' : '（还没验收过）'
+      out.push({ key: `await-review:${t.id}:${t.gate ?? '-'}`, text: `${t.id}${t.gate ? `（闸门 ${t.gate}）` : ''} 已经「就绪」等验收 ${min(now - since)} 分钟了${line}：成员在等你的 master_review（通过 / 打回）。${reported ? `最后一条回报：${String((JSON.parse(reported.data) as { line?: string }).line ?? '').slice(0, 80)}` : ''}` })
     }
     for (const w of this.opts.waiting?.() ?? []) if (now - w.since > (this.opts.waitMs ?? 10 * 60_000))
       out.push({ key: `waiting:${w.session}:${w.since}`, text: `⏳ ${w.session} 等用户${w.kind === 'approval' ? '批准' : '回答'}已经 ${min(now - w.since)} 分钟：${w.label}（只能去那个会话里点）` })

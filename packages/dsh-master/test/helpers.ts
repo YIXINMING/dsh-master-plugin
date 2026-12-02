@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Store } from '../src/store.ts'
 import type { DeliverInput, DeliveryPort } from '../src/delivery.ts'
-import type { SessionPort, LiveStatus } from '../src/core.ts'
+import type { SessionPort, LiveStatus, AllowedRoute, ModelChoice } from '../src/core.ts'
 
 export function tmpdir(name: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `dshm-${name}-`))
@@ -36,7 +36,15 @@ export class FakeSessionPort implements SessionPort {
   ensured: string[] = []
   live = new Map<string, LiveStatus>()
   lastText = new Map<string, string>()
-  async ensureSession(input: { id: string }): Promise<void> { this.ensured.push(input.id); if (!this.live.has(input.id)) this.live.set(input.id, 'idle') }
+  /** 宿主授权可挑的模型（设置 → 子智能体 → 模型选择）。 */
+  models: ModelChoice[] = []
+  /** ensureSession 收到的 model（每个会话一次）。 */
+  chosen = new Map<string, AllowedRoute | undefined>()
+  async ensureSession(input: { id: string; model?: AllowedRoute | undefined }): Promise<void> {
+    this.ensured.push(input.id)
+    this.chosen.set(input.id, input.model)
+    if (!this.live.has(input.id)) this.live.set(input.id, 'idle')
+  }  async allowedModels(): Promise<ModelChoice[]> { return this.models }
   status(id: string): LiveStatus { return this.live.get(id) ?? 'cold' }
   async lastAssistantText(id: string) { return this.lastText.get(id) }
 }

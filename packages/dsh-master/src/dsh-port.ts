@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import type { DeliveryPort, DeliverInput } from './delivery.ts'
 import { SOURCE_KIND } from './delivery.ts'
-import type { SessionPort, LiveStatus } from './core.ts'
+import type { SessionPort, LiveStatus, AllowedRoute, ModelChoice } from './core.ts'
 import type { PanelPort, ContentPart, TurnText } from './panel-service.ts'
 import type { Role } from './store.ts'
 
@@ -16,6 +16,9 @@ type Agent = any
 export const PRESET_IDS = { master: 'dsh-master-master', exec: 'dsh-master-exec' } as const
 
 export interface PortOptions { sessionModel?: { provider: string; model: string } | undefined; permissionPreset: string }
+
+/** 设置里那个命名空间（宿主插件的 id）：子智能体模型选择。 */
+const SUBAGENT_MODEL_SELECTION_NS = 'subagent-model-selection-settings'
 
 import { pendingFromRecord, type PendingInRecord } from './waiting.ts'
 function deepFreeze<T>(o: T): T {
@@ -82,7 +85,7 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
     return 'delivered'
   }
 
-  async ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined }): Promise<void> {
+  async ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined }): Promise<void> {
     let r = await this.ctx.sessionController.resolveAgent(input.id)
     if ('error' in r) {
       if (r.error?.code !== 'session/not-found') throw new Error(`resolveAgent(${input.id}): ${r.error?.code}`)
@@ -93,7 +96,47 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
       if (this.opts.sessionModel) await this.ctx.sessionController.selectModel({ sessionId: input.id, ...this.opts.sessionModel })
       await this.ctx.sessionController.rename({ sessionId: input.id, title: input.title })
     }
+    // 成员自己选的模型（总管派活时定的）优先于插件的全局 sessionModel。
+    // 用 agent.model.select 而不是 sessionController.selectModel：后者还会把选择存成
+    // 全局默认模型（agentDefaultModel.saveSelection），每派一个成员就会改掉用户的默认。
+    if (input.model) {
+      const agent = r.agent
+      agent.model.select({ provider: input.model.provider, model: input.model.model })
+      await this.ctx.sessionPersistence?.flush?.()
+    }
     this.ctx.permissionPresets?.set(r.agent.session, input.preset ?? this.opts.permissionPreset)
+  }
+
+  /**
+   * 宿主授权的模型清单：设置 → 子智能体 → 模型选择里勾的那些。
+   * 只给总管看这些，它给成员挑模型时不能挑清单外的。
+   */
+  async allowedModels(): Promise<ModelChoice[]> {
+    const routes = this.authorizedRoutes()
+    if (!routes.length) return []
+    const names = new Map<string, { name?: string; description?: string }>()
+    try {
+      const catalog = await this.ctx.sessionController.modelCatalog()
+      for (const group of catalog.groups ?? []) {
+        for (const model of group.models ?? []) {
+          names.set(`${group.id}/${model.id}`, { name: model.name, description: model.description })
+        }
+      }
+    } catch { /* 目录拿不到就只给路由，不给名字 */ }
+    return routes.map(route => ({ ...route, ...(names.get(`${route.provider}/${route.model}`) ?? {}) }))
+  }
+
+  /** 读设置命名空间里的授权路由（设置 → 子智能体 → 模型选择）。 */
+  private authorizedRoutes(): AllowedRoute[] {
+    try {
+      const settings = this.ctx.get?.('settings')
+      const rows = settings?.describe?.() ?? []
+      const row = rows.find((r: any) => r?.ns === SUBAGENT_MODEL_SELECTION_NS)
+      const value = row?.value as { enabled?: boolean; allowedModels?: AllowedRoute[] } | undefined
+      if (!value?.enabled) return []
+      const list = Array.isArray(value.allowedModels) ? value.allowedModels : []
+      return list.filter((r): r is AllowedRoute => typeof r?.provider === 'string' && typeof r?.model === 'string' && r.provider !== '' && r.model !== '')
+    } catch { return [] }
   }
 
   status(id: string): LiveStatus {

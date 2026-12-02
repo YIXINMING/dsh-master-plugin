@@ -1,0 +1,135 @@
+// 三处按运行记录改出来的行为，各有测试钉住：
+// ① 回报里的旧闸门不能把任务的当前闸门拉回去（实测 35 次）。
+// ② 巡检要报「就绪等验收太久没人管」（T013 报了 39 次就绪、0 次验收，巡检全程没吭声）。
+// ③ 守卫的「路径段名」规则只认父目录名 + 目标名，别处同名的目录不误拦
+//    （node_modules\dsh-master、/api/dsh-master、packages\dsh-master），拼路径的写法照旧拦。
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, it, expect, beforeEach } from 'vitest'
+import { Core, MASTER_ID } from '../src/core.ts'
+import { Delivery } from '../src/delivery.ts'
+import { Store } from '../src/store.ts'
+import { MemoryLayer } from 'dsh-master-devlog'
+import { guardDecision } from '../src/guard.ts'
+import { Patrol } from '../src/patrol.ts'
+import { tmpStore, tmpdir, fakeClock, FakeDeliveryPort, FakeSessionPort } from './helpers.ts'
+
+/** 带记忆层的单元：写任务书需要它。 */
+function setupMem(tag: string) {
+  const dir = tmpdir(tag)
+  const store = new Store(path.join(dir, 'master.db')); const clock = fakeClock()
+  const mem = new MemoryLayer({ dbFile: path.join(dir, 'memory.db'), docsRoot: path.join(dir, 'docs'), clock })
+  const dport = new FakeDeliveryPort()
+  const core = new Core(store, new Delivery(store, dport, clock), new FakeSessionPort(), clock, { idleGraceMs: 2000, mem, timer: () => () => {} })
+  const tool = (caller: string, name: string) => {
+    const t = core.toolsFor(caller).find(x => x.name === name)
+    if (!t) throw new Error(`${caller} 没有 ${name}`)
+    return (a: unknown) => t.run(a, caller)
+  }
+  return { store, mem, dport, core, clock, tool }
+}
+
+const SPEC = (task: string, gates: Array<{ id: string; title: string }>) => ({
+  task, title: '大活', expected: '1 小时', output: '/tmp/out', resume: 'r', 目标: 'x', 要读的: 'x', 交付物: 'x', 验收标准: 'x', 红线: 'x', gates,
+})
+
+describe('① 回报的旧闸门不把任务拉回去', () => {
+  let s: ReturnType<typeof setupMem>
+  beforeEach(async () => {
+    s = setupMem('fixgate')
+    await s.core.ensureMaster(tmpdir('mcwd'))
+    await s.tool(MASTER_ID, 'task_spec_write')(SPEC('T001', [{ id: 'G1', title: '第一步' }, { id: 'G2', title: '第二步' }]))
+    await s.tool(MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A' })
+    await s.tool(MASTER_ID, 'master_dispatch')({ task: 'T001', kind: 'heavy', title: '大活', to: 'exec-a', gate: 'G2', text: '做', expected: '1 小时', output: '/tmp/out', resume: 'r' })
+  })
+
+  it('报旧闸门 G1 时当前闸门 G2 不动', async () => {
+    expect(s.store.getTask('T001')!.gate).toBe('G2')
+    await s.tool('exec-a', 'master_report')({ task: 'T001', state: '就绪', gate: 'G1', action: '补做 G1', body: 'G1 补完了' })
+    expect(s.store.getTask('T001')!.gate).toBe('G2')
+  })
+
+  it('报的就是当前闸门 ⇒ 照记', async () => {
+    await s.tool('exec-a', 'master_report')({ task: 'T001', state: '就绪', gate: 'G2', action: 'G2 做完了', body: 'ok' })
+    expect(s.store.getTask('T001')!.gate).toBe('G2')
+  })
+
+  it('回报里的闸门照样进事件（看板能看到成员报了哪个闸门）', async () => {
+    await s.tool('exec-a', 'master_report')({ task: 'T001', state: '就绪', gate: 'G1', action: '补做 G1', body: 'x' })
+    const ev = s.store.events({ task: 'T001', type: 'task/report' }).at(-1)!
+    expect((JSON.parse(ev.data) as { gate: string }).gate).toBe('G1')
+  })
+})
+
+describe('② 巡检报「就绪等验收太久」', () => {
+  it('任务在待验收、报完就停、超过阈值没验收 ⇒ 报出来', async () => {
+    const s = setupMem('fixpatrol1')
+    await s.core.ensureMaster(tmpdir('mcwd'))
+    await s.tool(MASTER_ID, 'task_spec_write')(SPEC('T002', [{ id: 'G1', title: '第一步' }]))
+    await s.tool(MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A' })
+    await s.tool(MASTER_ID, 'master_dispatch')({ task: 'T002', kind: 'heavy', title: '大活', to: 'exec-a', gate: 'G1', text: '做', expected: '1 小时', output: '/tmp/out', resume: 'r' })
+    await s.tool('exec-a', 'master_report')({ task: 'T002', state: '就绪', gate: 'G1', action: '做完了', body: '产物在 /tmp/out' })
+    expect(s.store.getTask('T002')!.state).toBe('待验收')
+
+    const patrol = new Patrol(s.store, s.core, undefined, s.clock, { stallMs: 2 * 3600_000, longRunMs: 3600_000, reviewStallMs: 45 * 60_000 })
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T002'))).toBe(false) // 刚报，还没超时
+    s.clock.advance(46 * 60_000)
+    const hit = patrol.findings().find(f => f.key.startsWith('await-review:T002'))
+    expect(hit).toBeDefined()
+    expect(hit!.text).toContain('T002')
+    expect(hit!.text).toContain('验收')
+  })
+
+  it('验收过了 ⇒ 不报', async () => {
+    const s = setupMem('fixpatrol2')
+    await s.core.ensureMaster(tmpdir('mcwd'))
+    await s.tool(MASTER_ID, 'task_spec_write')(SPEC('T003', [{ id: 'G1', title: '第一步' }]))
+    await s.tool(MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A' })
+    await s.tool(MASTER_ID, 'master_dispatch')({ task: 'T003', kind: 'heavy', title: '大活', to: 'exec-a', gate: 'G1', text: '做', expected: '1 小时', output: '/tmp/out', resume: 'r' })
+    await s.tool('exec-a', 'master_report')({ task: 'T003', state: '就绪', gate: 'G1', action: '做完了', body: '产物' })
+    await s.tool(MASTER_ID, 'master_review')({ task: 'T003', verdict: '通过', gate: 'G1', notes: '好' })
+    const patrol = new Patrol(s.store, s.core, undefined, s.clock, { stallMs: 2 * 3600_000, longRunMs: 3600_000, reviewStallMs: 45 * 60_000 })
+    s.clock.advance(46 * 60_000)
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T003'))).toBe(false)
+  })
+})
+
+describe('③ 守卫的路径段名规则不误拦同名目录', () => {
+  const HOME = 'C:\\Users\\Administrator'
+  const stateDir = `${HOME}\\.dsh\\dsh-master`
+  const proj = 'E:\\work\\混凝土梁板识别_Tekla'
+  const projState = `${proj}\\.dsh-master`
+  const cfg = {
+    protectedPaths: [stateDir, projState],
+    allowPaths: [`${projState}\\out`],
+    secretPaths: [], credentialPaths: [],
+    env: { HOME },
+  }
+  const decide = (command: string) => guardDecision({ name: 'pwsh', args: { command }, role: 'exec', cwd: proj }, cfg)
+
+  it('插件安装目录 node_modules\\dsh-master ⇒ 放行', () => {
+    expect(decide(`Get-ChildItem '${HOME}\\.dsh\\profiles\\desktop\\node_modules\\dsh-master' -Recurse -File | Select-Object Name`)).toBeUndefined()
+  })
+
+  it('HTTP 路由 /api/dsh-master/sessions ⇒ 放行', () => {
+    expect(decide(`Invoke-WebRequest -Uri 'http://127.0.0.1:64832/api/dsh-master/sessions' -UseBasicParsing`)).toBeUndefined()
+  })
+
+  it('源码树 packages\\dsh-master ⇒ 放行', () => {
+    expect(decide(`Get-Content '${HOME}\\Documents\\x\\dsh-master-plugin\\packages\\dsh-master\\src\\core.ts'`)).toBeUndefined()
+  })
+
+  it('真写状态目录 ⇒ 照旧拦', () => {
+    expect(decide(`Set-Content -Path '${stateDir}\\x.txt' -Value 'hi'`)).toMatch(/状态目录/)
+    expect(decide(`Set-Content -Path '${projState}\\docs\\tasks\\T016.md' -Value 'x'`)).toMatch(/状态目录/)
+  })
+
+  it('拼出来的路径（$PWD.Path + 段名）⇒ 照旧拦', () => {
+    expect(decide(`Set-Content ($PWD.Path + '\\.dsh-master\\a') x`)).toMatch(/状态目录/)
+    expect(decide(`Set-Content ((Get-Location).Path + '\\.dsh-master\\a') x`)).toMatch(/状态目录/)
+  })
+
+  it('没展开的变量拼状态目录 ⇒ 照旧拦', () => {
+    expect(decide(`$p='${HOME}\\.dsh'; New-Item -ItemType Directory -Force -Path "$p\\dsh-master\\z"`)).toMatch(/状态目录/)
+  })
+})
