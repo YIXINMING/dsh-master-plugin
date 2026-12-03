@@ -16,6 +16,8 @@ type Agent = any
 export const PRESET_IDS = { master: 'dsh-master-master', exec: 'dsh-master-exec' } as const
 
 export interface PortOptions { sessionModel?: { provider: string; model: string } | undefined; permissionPreset: string }
+/** 0.2.7：审批是独立于沙箱的第二个维度（ask / never）。never = 不弹窗，越界的写直接失败。 */
+export type ApprovalPolicy = 'ask' | 'never'
 
 /** 设置里那个命名空间（宿主插件的 id）：子智能体模型选择。 */
 const SUBAGENT_MODEL_SELECTION_NS = 'subagent-model-selection-settings'
@@ -85,7 +87,7 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
     return 'delivered'
   }
 
-  async ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined }): Promise<void> {
+  async ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined; approval?: ApprovalPolicy | undefined }): Promise<void> {
     let r = await this.ctx.sessionController.resolveAgent(input.id)
     if ('error' in r) {
       if (r.error?.code !== 'session/not-found') throw new Error(`resolveAgent(${input.id}): ${r.error?.code}`)
@@ -104,13 +106,22 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
       agent.model.select({ provider: input.model.provider, model: input.model.model })
       await this.ctx.sessionPersistence?.flush?.()
     }
-    this.ctx.permissionPresets?.set(r.agent.session, input.preset ?? this.opts.permissionPreset)
+    this.applyPermission(r.agent, input.preset ?? this.opts.permissionPreset, input.approval)
+  }
+
+  /**
+   * 0.2.7：权限是两个维度——沙箱范围（预设）+ 审批行为（ask / never）。
+   * 顺序有讲究：permissionPresets.set 会把沙箱和审批一起写回去，所以审批必须后设，否则被覆盖成预设里的 ask。
+   */
+  private applyPermission(agent: Agent, preset: string, approval?: ApprovalPolicy): void {
+    this.ctx.permissionPresets?.set(agent.session, preset)
+    if (approval && typeof this.ctx.approval?.setPolicy === 'function') this.ctx.approval.setPolicy(agent, approval)
   }
 
   /** 0.2.6：把已经存在的会话切到配置里的权限预设（成员被唤醒时落一次，改配置不用重建会话）。 */
-  async applyPreset(id: string, preset: string): Promise<void> {
+  async applyPreset(id: string, preset: string, approval?: ApprovalPolicy): Promise<void> {
     const agent = await this.resolve(id)
-    this.ctx.permissionPresets?.set(agent.session, preset)
+    this.applyPermission(agent, preset, approval)
   }
 
   /**

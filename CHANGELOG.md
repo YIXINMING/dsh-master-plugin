@@ -2,6 +2,29 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.7
+
+Our own release (upstream is stalled at 0.2.4; 0.2.5–0.2.7 live on our fork until PR #2 lands).
+
+### Added
+- **Permission is now two dimensions.** The sandbox is one knob (`projectMemberPreset`), the approval behaviour is
+  another (`projectMemberApproval`: `ask` / `never`). `workspace-write` + `never` is "confined but quiet": members write
+  inside the project root and out-of-root writes fail immediately instead of stopping for a click. Order matters —
+  `permissionPresets.set` writes sandbox *and* approval from the named preset, so the approval policy is applied right
+  after it; otherwise the preset overwrites it back to `ask`. Existing sessions get both re-applied when they wake up,
+  so a config change needs no session rebuild.
+- **A handoff contract.** `master_dispatch` with `reuse: true` now requires a `handoff` object — `files`, `reached`,
+  `output`, `next` (plus optional `pitfalls`). A missing field refuses the dispatch and names the field. The contract is
+  rendered at the top of the dispatch text and stored as a `task/handoff` event. Idea borrowed from
+  `rezon-aki/dsh-context-relay`.
+- **Claims carry a version.** Every claim write bumps `claims-version`; `master_dispatch` accepts `claims_version` and
+  refuses when it has moved ("someone changed the claims meanwhile — read again"), and re-checks overlaps inside the
+  write transaction. `master_sessions` returns `claimVersion`. Compare-and-set style, borrowed from
+  `Contexera/dsh-agent-team`.
+
+### Fixed
+- `docs/上游同步.md`: how we track the upstream repository, what we accept, and what we deliberately keep different.
+
 ## 0.2.6
 
 ### Changed

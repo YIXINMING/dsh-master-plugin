@@ -40,9 +40,9 @@ describe('会话轮换 · 一件任务一个成员', () => {
   })
 
   it('成员被唤醒时把配置的预设落到已有会话上', () => {
-    s.store.setMeta('preset:exec-a', 'workspace-write')
+    s.store.setMeta('perm:exec-a', 'workspace-write/-')
     s.core.onStatus('exec-a', 'running')
-    expect(s.sport.applied).toContainEqual({ id: 'exec-a', preset: 'danger-full-access' })
+    expect(s.sport.applied).toContainEqual({ id: 'exec-a', preset: 'danger-full-access', approval: undefined })
   })
 
   it('交过一件重任务以后再派重任务 ⇒ 被拒，提示换新成员', async () => {
@@ -55,7 +55,7 @@ describe('会话轮换 · 一件任务一个成员', () => {
   it('reuse: true 可以沿用同一个会话', async () => {
     await tool(s.core, MASTER_ID, 'master_dispatch')(heavy('a'))
     await tool(s.core, MASTER_ID, 'master_review')({ task: 'T001', verdict: '通过', notes: '看过了', final: true })
-    const r = await tool(s.core, MASTER_ID, 'master_dispatch')(heavy('a', 'T002', { reuse: true }))
+    const r = await tool(s.core, MASTER_ID, 'master_dispatch')(heavy('a', 'T002', { reuse: true, handoff: { files: 'src/a', reached: 'G1', output: 'out', next: 'G2' } }))
     expect(r).toMatchObject({ task: 'T002', to: 'exec-a' })
   })
 
@@ -65,7 +65,7 @@ describe('会话轮换 · 一件任务一个成员', () => {
     s.core.onCompaction('exec-a', 'm2')
     await expect(tool(s.core, MASTER_ID, 'master_dispatch')(heavy('a')))
       .rejects.toThrow(/上下文太长/)
-    await expect(tool(s.core, MASTER_ID, 'master_dispatch')(heavy('a', 'T001', { reuse: true })))
+    await expect(tool(s.core, MASTER_ID, 'master_dispatch')(heavy('a', 'T001', { reuse: true, handoff: { files: 'src/a', reached: 'G1', output: 'out', next: 'G2' } })))
       .resolves.toMatchObject({ to: 'exec-a' })
   })
 
