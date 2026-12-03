@@ -130,7 +130,8 @@ describe('G21 · 真进程（真 ps / /proc / Get-Process）', () => {
   it('pid 被一个无关进程占着（它在写锁之后才启动）⇒ 真探针判陈旧、接管', async () => {
     const pid = await longChild()
     const dir = tmpdir('g21-real-reused')
-    writeLock(dir, { pid, at: iso(Date.now() - 120_000) }) // 旧格式，锁写在它启动前 2 分钟
+    // 旧格式，锁写在它启动前 10 秒（别写更早：CI 的虚拟机可能刚开机一两分钟，早于开机的锁会按「重启过」接管）
+    writeLock(dir, { pid, at: iso(Date.now() - 10_000) })
     const r = tryStateLock(dir, { pid: process.pid })
     expect(r).toMatchObject({ ok: true, takeover: { reason: 'pid-reused' } })
     if (r.ok) r.release()
