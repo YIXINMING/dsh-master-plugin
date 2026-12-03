@@ -368,10 +368,21 @@ button.dshm-gate.dshm-ref{text-decoration:none;font-size:11px;padding:1px 5px;ma
 .dshm-card{position:fixed;z-index:50;width:300px;max-width:calc(100vw - 16px);background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-l1,#fff));color:inherit;border:1px solid var(--dshm-line);border-radius:12px;padding:10px 12px;box-shadow:0 12px 32px #0003;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .dshm-card-h{margin-bottom:2px}
 .dshm-hbtn{font:inherit;font-size:12px;padding:1px 8px;min-height:24px;border:1px solid var(--dshm-line);border-radius:6px;background:transparent;color:inherit;cursor:pointer;white-space:nowrap}
-/* 未入编：次要信息，压成一行行小字 */
-.dshm [data-testid=dshm-unenrolled] .dshm-ev{padding:5px 14px;border-bottom:0}
-.dshm [data-testid=dshm-unenrolled] .dshm-ev b{font-weight:500;font:600 11px ui-monospace,Consolas,monospace;color:var(--dshm-mute)}
-.dshm [data-testid=dshm-unenrolled] .dshm-btn{min-height:24px;font-size:11px;opacity:.75}
+/* 未入编：次要信息，压成一行行小字，整块限高可滚 */
+.dshm [data-testid=dshm-unenrolled]{max-height:180px;overflow:auto;border-top:1px solid var(--dshm-line)}
+.dshm [data-testid=dshm-unenrolled] .dshm-ev{padding:4px 14px;border-bottom:0;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center;white-space:nowrap}
+.dshm [data-testid=dshm-unenrolled] .dshm-txt{min-width:0;overflow:hidden}
+.dshm [data-testid=dshm-unenrolled] .dshm-txt b{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:600 11px ui-monospace,Consolas,monospace;color:var(--dshm-mute);vertical-align:bottom}
+.dshm [data-testid=dshm-unenrolled] .dshm-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dshm [data-testid=dshm-unenrolled] .dshm-btn{min-height:22px;font-size:11px;opacity:.75}
+/* 工具条的「更多」：按钮始终挂载，收起时只是不占位 */
+.dshm-tools .dshm-more{display:none;flex-wrap:wrap;gap:6px;align-items:center}
+.dshm-tools .dshm-more.open{display:flex;flex-basis:100%}
+.dshm-morebtn{color:var(--dshm-mute)}
+.dshm-morebtn[data-more-toggle="1"]{color:var(--dshm-run);border-color:color-mix(in srgb,#3b82f6 45%,transparent)}
+/* 成员芯片：永远一行，横滑，不换行 */
+.dshm-sb [data-testid=dshm-sb-members]{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.dshm-sb [data-testid=dshm-sb-members]::-webkit-scrollbar{display:none}
 `
 function ensureStyle() {
   if (typeof document === 'undefined' || document.getElementById('dsh-master-panel-css')) return
@@ -448,6 +459,8 @@ function Board({ sessionId }: { sessionId?: string }) {
   const [hiddenView, setHiddenView] = React.useState(false) // G14 ⑨「已收起」视图
   const undo = useUndo()
   const [mine, setMine] = React.useState(false)
+  // 0.2.9：次要视图收进 ⋯（默认收起，看板上只剩三件事：新任务 / 只看等我 / 近 7 天）
+  const [moreOpen, setMoreOpen] = React.useState(false)
   // G14 ⑦：搜索 + 状态 / 负责筛选（只在前端，搜当前视图；切到「已归档」也能搜）
   const [q, setQ] = React.useState(''); const [fState, setFState] = React.useState(''); const [fOwner, setFOwner] = React.useState('')
   const viewName = archived ? 'archived' : hiddenView ? 'hidden' : 'active'
@@ -501,13 +514,16 @@ function Board({ sessionId }: { sessionId?: string }) {
         // G5-F ⑧ 窄屏折行，最右的「会话（N）」「通知」不会被截掉（以前是横向滑、没提示）
         h('div', { className: 'dshm-tools wrap', 'data-testid': 'dshm-board-tools', role: 'toolbar' },
           !bctx.readonly && h('button', { className: 'dshm-btn go', onClick: () => openSessionWith(master, '新任务：'), title: '打开总管会话并预填「新任务：」，标题由总管起' }, '＋ 新任务'),
-          !bctx.readonly && st.data?.project && h('button', { className: 'dshm-btn', 'data-testid': 'dshm-pause', 'aria-pressed': !!st.data?.paused, onClick: togglePause, title: st.data?.paused ? '恢复：重建定时巡检保底，提醒照常' : '暂停：删掉定时巡检保底、成员一轮结束不提醒总管；总管的工具和派活照常' }, st.data?.paused ? '恢复' : '暂停总管'),
-          h('button', { className: 'dshm-btn', 'aria-pressed': n.view === 'list' && !archived && !hiddenView, onClick: () => { setArchived(false); setHiddenView(false); setNav({ view: 'list' }) } }, '近 7 天'),
           h('button', { className: 'dshm-btn', 'aria-pressed': mine, onClick: () => setMine(x => !x) }, `只看等我（${needCount}）`),
-          h('button', { className: 'dshm-btn', 'aria-pressed': archived, onClick: () => { setArchived(x => !x); setHiddenView(false); setNav({ view: 'list' }) } }, '已归档'),
-          h('button', { className: 'dshm-btn', 'data-testid': 'dshm-view-hidden', 'aria-pressed': hiddenView, onClick: () => { setHiddenView(x => !x); setArchived(false); setNav({ view: 'list' }) } }, `已收起（${st.data?.hiddenCount ?? 0}）`),
-          h('button', { className: 'dshm-btn', 'aria-pressed': n.view === 'sessions', onClick: () => setNav(n.view === 'sessions' ? { view: 'list' } : { view: 'sessions' }) }, `会话（${sessions.length}）`),
-          notify.supported && h('button', { className: 'dshm-btn', 'aria-pressed': notify.on, onClick: notify.toggle, title: '有等你定或需要你处理的任务时提醒（60 秒内合并成一条）' }, notify.on ? '通知：开' : '通知：关')),
+          h('button', { className: 'dshm-btn', 'aria-pressed': n.view === 'list' && !archived && !hiddenView, onClick: () => { setArchived(false); setHiddenView(false); setNav({ view: 'list' }) } }, '近 7 天'),
+          // 0.2.9：次要视图与开关收进 ⋯（按钮始终挂载，只是视觉收起——e2e 仍按文案找得到）
+          h('button', { className: 'dshm-btn dshm-morebtn', 'data-more-toggle': moreOpen ? '1' : '', 'aria-expanded': moreOpen, title: moreOpen ? '收起更多' : '更多（视图 / 暂停 / 会话 / 通知）', onClick: () => setMoreOpen(x => !x) }, moreOpen ? '⋯ 收起' : '⋯ 更多'),
+          h('div', { className: `dshm-more${moreOpen ? ' open' : ''}`, 'data-testid': 'dshm-more' },
+            !bctx.readonly && st.data?.project && h('button', { className: 'dshm-btn', 'data-testid': 'dshm-pause', 'aria-pressed': !!st.data?.paused, onClick: togglePause, title: st.data?.paused ? '恢复：重建定时巡检保底，提醒照常' : '暂停：删掉定时巡检保底、成员一轮结束不提醒总管；总管的工具和派活照常' }, st.data?.paused ? '恢复' : '暂停总管'),
+            h('button', { className: 'dshm-btn', 'aria-pressed': archived, onClick: () => { setArchived(x => !x); setHiddenView(false); setNav({ view: 'list' }) } }, '已归档'),
+            h('button', { className: 'dshm-btn', 'data-testid': 'dshm-view-hidden', 'aria-pressed': hiddenView, onClick: () => { setHiddenView(x => !x); setArchived(false); setNav({ view: 'list' }) } }, `已收起（${st.data?.hiddenCount ?? 0}）`),
+            h('button', { className: 'dshm-btn', 'aria-pressed': n.view === 'sessions', onClick: () => setNav(n.view === 'sessions' ? { view: 'list' } : { view: 'sessions' }) }, `会话（${sessions.length}）`),
+            notify.supported && h('button', { className: 'dshm-btn', 'aria-pressed': notify.on, onClick: notify.toggle, title: '有等你定或需要你处理的任务时提醒（60 秒内合并成一条）' }, notify.on ? '通知：开' : '通知：关'))),
         st.error && h('div', { className: 'dshm-err' }, st.error),
         h('div', { className: 'dshm-body' }, n.view === 'sessions' ? h(SessionsList, { sessions, now: st.data?.now, unenrolled: st.data?.unenrolled ?? [] })
           : h(React.Fragment, null, h(SearchBar, { tasks: st.data?.tasks ?? [], q, setQ, fState, setFState, fOwner, setFOwner }),

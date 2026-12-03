@@ -2,6 +2,15 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.9
+
+Our own release. Second pass on the board, now aimed at the three things that still made the panel feel crowded.
+
+### Changed
+- **The toolbar is three controls plus `⋯`.** `＋ 新任务` / `只看等我` / `近 7 天` stay visible; `暂停总管` / `已归档` / `已收起` / `会话` / `通知` moved into a `⋯ 更多` disclosure. The buttons stay mounted and only lose their layout slot, so every selector and label the e2e suite uses still resolves.
+- **Member chips are one scrolling line.** They no longer wrap into three rows of `项目.xxx 未加载·没活`.
+- **The unenrolled list is bounded.** 180 px tall, one compact mono line per session, scrolls inside itself instead of pushing the task list off screen.
+
 ## 0.2.8
 
 Our own release.
