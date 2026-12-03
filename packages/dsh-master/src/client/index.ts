@@ -475,7 +475,7 @@ function Board({ sessionId }: { sessionId?: string }) {
           h('button', { className: 'dshm-btn', 'aria-pressed': n.view === 'sessions', onClick: () => setNav(n.view === 'sessions' ? { view: 'list' } : { view: 'sessions' }) }, `会话（${sessions.length}）`),
           notify.supported && h('button', { className: 'dshm-btn', 'aria-pressed': notify.on, onClick: notify.toggle, title: '有等你定或需要你处理的任务时提醒（60 秒内合并成一条）' }, notify.on ? '通知：开' : '通知：关')),
         st.error && h('div', { className: 'dshm-err' }, st.error),
-        h('div', { className: 'dshm-body' }, n.view === 'sessions' ? h(SessionsList, { sessions, now: st.data?.now, unenrolled: st.data?.unenrolled ?? [] })
+        h('div', { className: 'dshm-body' }, n.view === 'sessions' ? h(SessionsList, { sessions, now: st.data?.now, unenrolled: st.data?.unenrolled ?? [], onChanged: st.reload })
           : h(React.Fragment, null, h(SearchBar, { tasks: st.data?.tasks ?? [], q, setQ, fState, setFState, fOwner, setFOwner }),
             h(TaskList, { data: st.data && (q || fState || fOwner) ? { ...st.data, tasks: matchTasks(st.data.tasks ?? [], q, { state: fState, owner: fOwner }) } : st.data, mine, archived, view: viewName, onChanged: st.reload }),
             h(Unenrolled, { list: st.data?.unenrolled ?? [], now: st.data?.now }))))))
@@ -758,8 +758,10 @@ function TimelineItem({ it, task, sessions, now, onConfirm, nos, onNo }: any) {
 }
 
 /** 会话视图（G6-3 对照 Claude 看板的会话弹窗补齐）：顶部一行汇总；每张卡片：名字 · 负责什么 · 状态标签；手上未结的任务（可点）；最近回报（时间 + 状态）；工作区。 */
-function SessionsList({ sessions, now, unenrolled }: any) {
+function SessionsList({ sessions, now, unenrolled, onChanged }: any) {
   const b = useBoard()
+  // G20：模型下拉的候选（宿主目录里现在能用的，授权清单里的排前面）。30 秒刷一次就够
+  const models = usePoll(() => getJson(withSession('/api/dsh-master/models', b.sid)), [b.sid], 30_000)
   const live = (s: any) => s.status === 'closed' ? `已关闭${s.closedBy ? `（${s.closedBy}）` : ''}` : s.live === 'running' ? '在线，忙' : s.live === 'idle' ? '在线，空闲' : '未加载'
   const tone = (s: any) => s.status === 'closed' ? 'mute' : s.live === 'running' ? 'run' : s.live === 'idle' ? 'ok' : 'mute'
   const home = (p: string) => p.replace(/^\/Users\/[^/]+/, '~')
@@ -771,10 +773,37 @@ function SessionsList({ sessions, now, unenrolled }: any) {
         h('div', null, h('b', null, s.title), s.purpose ? h('span', { 'data-purpose': '1' }, ` · ${s.purpose}`) : null, ' ', h('span', { className: `dshm-chip ${tone(s)}`, 'data-live': '1' }, live(s))),
         h('div', { className: 'dshm-meta' }, `${s.id} · ${s.role === 'master' ? '总管' : '成员'} · 工作区 ${home(String(s.cwd ?? ''))}`),
         h('div', { className: 'dshm-meta', 'data-open-tasks': '1' }, s.open.length ? h(React.Fragment, null, '手上未结：', ...s.open.map((t: any) => { const id = t.id; return h('button', { key: id, className: 'dshm-link', 'data-task-link': id, style: { marginRight: 8 }, onClick: () => setNav({ view: 'task', task: id }) }, `${id}（${t.state}）${t.title}`) })) : '没有未结的任务'),
-        h('div', { className: 'dshm-meta', 'data-last-report': '1' }, s.lastReport ? `最近回报：${showTime(s.lastReport.at, now)} ${s.lastReport.state ?? ''}${s.lastReport.task ? ` · ${s.lastReport.task}` : ''}` : '最近回报：—')),
+        h('div', { className: 'dshm-meta', 'data-last-report': '1' }, s.lastReport ? `最近回报：${showTime(s.lastReport.at, now)} ${s.lastReport.state ?? ''}${s.lastReport.task ? ` · ${s.lastReport.task}` : ''}` : '最近回报：—'),
+        s.status !== 'closed' ? h(ModelLine, { s, models: models.data, sid: b.sid, onChanged: () => { onChanged?.(); models.reload() } }) : null),
       h('button', { className: 'dshm-btn', onClick: () => openSessionWith(s.id) }, '打开 ↗'))),
     // 未入编的会话：汇总里数了，列表里也要列出来（单独一组，能打开）
     h(Unenrolled, { list: unenrolled ?? [], now }))
+}
+
+/**
+ * G20 会话卡片上的模型：显示宿主里的实际模型（没加载显示最后一次指定的），下拉换模型。
+ * 只改这个会话，不动你的全局默认模型；DSH 0.2.1 不支持就只显示、提示升级。
+ */
+function ModelLine({ s, models, sid, onChanged }: any) {
+  const [err, setErr] = React.useState<string>(); const [busy, setBusy] = React.useState(false)
+  const list: Array<{ key: string; label: string; allowed: boolean }> = models?.models ?? []
+  const cur: string = s.model ?? ''
+  const label = (k: string) => list.find(m => m.key === k)?.label ?? k
+  const shown = cur ? `${label(cur)}${s.modelLive === false ? '（会话没加载，显示的是上次指定的）' : ''}` : 'DSH 默认模型'
+  const change = async (to: string) => {
+    if (!to || to === cur) return
+    setErr(undefined); setBusy(true)
+    try { await postJson(withSession('/api/dsh-master/action', sid), { action: 'set-model', session: s.id, model: to }); onChanged?.() } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  const canPick = models?.supported && list.length > 0
+  return h('div', { className: 'dshm-meta', 'data-model': cur || 'default' },
+    '模型：', h('b', null, shown),
+    canPick ? h('select', { 'data-model-select': s.id, 'aria-label': `给 ${s.title} 换模型`, disabled: busy, value: '', style: { marginLeft: 8, maxWidth: '100%' },
+      onChange: (e: any) => void change(e.target.value) },
+      h('option', { value: '' }, '换模型…'),
+      ...list.map(m => h('option', { key: m.key, value: m.key, disabled: m.key === cur }, `${m.label}${m.allowed ? ' · 总管可挑' : ''}${m.key === cur ? '（当前）' : ''}`))) : null,
+    models && models.supported === false ? h('span', { 'data-model-unsupported': '1' }, ' · 这个 DSH 版本（0.2.1）不支持单独给会话换模型，升级到 0.2.2 后可以在这里换') : null,
+    err ? h('span', { className: 'dshm-err', style: { display: 'block' } }, err) : null)
 }
 
 // ---------------- 原生对话里的小部件 ----------------

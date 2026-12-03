@@ -92,6 +92,23 @@ describe('② 巡检报「就绪等验收太久」', () => {
     s.clock.advance(46 * 60_000)
     expect(patrol.findings().some(f => f.key.startsWith('await-review:T003'))).toBe(false)
   })
+
+  // G20（审查建议）：总管已经 master_ask_user 在等用户拍板 ⇒ 不是忘了验收，不报（不白叫醒总管）；答完再报
+  it('任务挂着没答的「等你定」⇒ 不报；答了之后照报', async () => {
+    const s = setupMem('fixpatrol3')
+    await s.core.ensureMaster(tmpdir('mcwd'))
+    await s.tool(MASTER_ID, 'task_spec_write')(SPEC('T004', [{ id: 'G1', title: '第一步' }]))
+    await s.tool(MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A' })
+    await s.tool(MASTER_ID, 'master_dispatch')({ task: 'T004', kind: 'heavy', title: '大活', to: 'exec-a', gate: 'G1', text: '做', expected: '1 小时', output: '/tmp/out', resume: 'r' })
+    await s.tool('exec-a', 'master_report')({ task: 'T004', state: '就绪', gate: 'G1', action: '做完了', body: '产物' })
+    await s.tool(MASTER_ID, 'master_ask_user')({ task: 'T004', question: '产物这样可以吗？', options: ['可以', '再改'] })
+    const patrol = new Patrol(s.store, s.core, undefined, s.clock, { stallMs: 2 * 3600_000, longRunMs: 3600_000, reviewStallMs: 45 * 60_000 })
+    s.clock.advance(46 * 60_000)
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T004'))).toBe(false)
+    const ask = s.store.openAsks().find(q => q.task === 'T004')!
+    s.store.answerAsk(ask.id, '可以', '2026-12-03T18:00:00+08:00')
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T004'))).toBe(true)
+  })
 })
 
 describe('③ 守卫的路径段名规则不误拦同名目录', () => {
@@ -120,6 +137,17 @@ describe('③ 守卫的路径段名规则不误拦同名目录', () => {
 
   it('源码树 packages\\dsh-master ⇒ 放行', () => {
     expect(decide(`Get-Content '${HOME}\\Documents\\x\\dsh-master-plugin\\packages\\dsh-master\\src\\core.ts'`)).toBeUndefined()
+  })
+
+  // G20（审查清单 6 ②）：上面几条在没改的 0.2.4 上也全过；真正改了的是「命令里有没展开的变量时，接口地址里的同名段」。
+  // 这条在 0.2.4 上是拦的（误拦），改动撤掉就红。
+  it('带变量的接口地址（$port）里的 /api/dsh-master ⇒ 放行（0.2.4 误拦）', () => {
+    expect(decide(`$port=3090; Invoke-RestMethod "http://127.0.0.1:$port/api/dsh-master/sessions"`)).toBeUndefined()
+    expect(decide(`$base="http://127.0.0.1:3090"; Invoke-WebRequest "$base/api/dsh-master/state" -UseBasicParsing`)).toBeUndefined()
+  })
+  it('带变量时照样拦的：变量拼状态目录、接口地址后面跟着真写状态目录', () => {
+    expect(decide(`$d='${HOME}\\.dsh'; Set-Content "$d\\dsh-master\\x.txt" hi`)).toMatch(/状态目录/)
+    expect(decide(`$port=3090; Invoke-RestMethod "http://127.0.0.1:$port/api/dsh-master/sessions" | Out-File '${stateDir}\\x.json'`)).toMatch(/状态目录/)
   })
 
   it('真写状态目录 ⇒ 照旧拦', () => {

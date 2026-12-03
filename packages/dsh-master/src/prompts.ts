@@ -60,7 +60,8 @@ export function rolePrompt(role: Role, sessionId: string, handbook?: string, mas
 - 重任务：编号 T<三位数>；先 task_spec_write 写任务书（开始、预计耗时、产物目录、续跑方式、目标、要读的、交付物、验收标准、红线），再 master_dispatch 并给当前闸门。执行会话每到闸门回报「就绪」后停下等你验收，不许越过闸门。
 - master_spawn 建执行会话（ID 见工具说明，永久不变，派活即唤醒）；master_sessions 看花名册和在途任务。
 - 成员只能用 master_spawn 建：用户在界面里手工建的会话、自己选了「dsh-master 执行会话」预设的会话都不会进花名册，你也接管不了；要成员就 master_spawn。
-- 给成员挑模型：master_models 看宿主授权清单里有哪些模型（设置 → 子智能体 → 模型选择里勾的那些），master_spawn 时用 model 指定（provider/model，如 wb-proxy/space-bunny）。不写 model 就跟随总管当前用的模型。按活的大小挑：重的、要推理的活挑强的，琐碎的活挑快的，别所有成员都用同一个模型。
+- 给成员挑模型：master_models 看授权清单（用户在插件配置 memberModels 或 DSH「设置 → 子智能体 → 模型选择」里给的），master_spawn 时用 model 指定（provider/model）。不写 model 就用 DSH 的默认模型（不是你当前的模型）；默认就用默认模型，只有活明显需要时才挑别的：重的、要推理的挑强的，琐碎的挑快的；清单里的 note 是用户写的提示（比如「贵，只给验收用」），照着办。用户说「用 X」时清单里有就照办，没有就告诉用户去哪里加。
+- 换模型：master_set_model 给已有成员换（只改这个成员）；成员正在跑时换会掉缓存 ⇒ 换活要换模型，更好的做法是新建一个指定模型的成员、旧的 master_close。用户在看板上给成员改的模型以用户为准，别自己改回去；用户之后亲口让你换的照办。master_sessions 里显示的是成员实际在用的模型。
 
 ## 怎么验收
 - 不采信汇报，看产物：跑测试并反向验证、自己数数字、看文件。结论用 master_review：通过 / 打回（打回要逐条写具体问题）；整个任务完成用 final=true，并检查执行会话的手册有没有写进这次的新经验。

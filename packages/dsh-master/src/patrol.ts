@@ -53,6 +53,8 @@ export class Patrol {
       const reviewed = this.store.events({ task: t.id, type: 'task/reviewed' }).at(-1)
       // 回报之后没有验收记录（或验收更早）⇒ 没人处理这份就绪
       if (reviewed && Date.parse(reviewed.at) >= since) continue
+      // G20：这件任务有没答的「等你定」⇒ 总管在等用户拍板，不是忘了验收，不报（不白叫醒总管）
+      if (this.store.openAsks().some(q => q.task === t.id)) continue
       const line = reviewed ? '' : '（还没验收过）'
       out.push({ key: `await-review:${t.id}:${t.gate ?? '-'}`, text: `${t.id}${t.gate ? `（闸门 ${t.gate}）` : ''} 已经「就绪」等验收 ${min(now - since)} 分钟了${line}：成员在等你的 master_review（通过 / 打回）。${reported ? `最后一条回报：${String((JSON.parse(reported.data) as { line?: string }).line ?? '').slice(0, 80)}` : ''}` })
     }
