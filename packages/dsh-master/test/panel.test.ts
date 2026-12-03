@@ -220,11 +220,15 @@ describe('面板 · 浏览器通知合并', () => {
 })
 
 describe('面板 · 接口只挂 connection.fetch（钉子）', () => {
-  it('源码里 webServer.register 只有一处：debugControl 打开时的 /dsh-master-debug；面板路由都在 connection.fetch 下', () => {
+  it('源码里 webServer.register 只有调试接口 /dsh-master-debug（正常模式一处、G21 降级模式一处），都只在 debugControl 打开时注册；面板路由都在 connection.fetch 下', () => {
     const src = fs.readFileSync(path.join(import.meta.dirname, '../src/index.ts'), 'utf8')
     const web = [...src.matchAll(/webServer\.register\(\{[^}]*path: '([^']+)'/g)].map(m => m[1])
-    expect(web).toEqual(['/dsh-master-debug'])
+    expect(web).toEqual(['/dsh-master-debug', '/dsh-master-debug'])
     expect(src).toMatch(/if \(config\.debugControl\) registerDebug\(/)
+    expect(src).toMatch(/if \(config\.debugControl\) registerLockedDebug\(ctx\)/)
+    expect([...src.matchAll(/registerLockedDebug\(ctx\)/g)].length).toBe(1) // 只有 debugControl 那一处调用
+    const lockedSrc = fs.readFileSync(path.join(import.meta.dirname, '../src/locked-mode.ts'), 'utf8')
+    expect(lockedSrc).not.toMatch(/webServer/)
     const fetchRoutes = [...src.matchAll(/(?:getRoute\(|connection\.fetch\.register\(\{ path: )'([^']+)'/g)].map(m => m[1])
     expect(fetchRoutes.sort()).toEqual(['/api/dsh-master/action', '/api/dsh-master/candidates', '/api/dsh-master/models', '/api/dsh-master/projects', '/api/dsh-master/refs', '/api/dsh-master/sessions', '/api/dsh-master/state', '/api/dsh-master/thread', '/api/dsh-master/turn', '/api/dsh-master/turns', '/api/dsh-master/whoami'])
     expect(src).not.toMatch(/dsh-master\/upload/) // G4c 删掉的上传接口不再挂

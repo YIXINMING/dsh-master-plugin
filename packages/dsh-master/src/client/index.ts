@@ -28,7 +28,8 @@ const useBoard = () => React.useContext(BoardCtx)
 export const withSession = (url: string, sid?: string) => sid ? `${url}${url.includes('?') ? '&' : '?'}session=${encodeURIComponent(sid)}` : url
 
 // ---------------- 数据 ----------------
-const getJson = async (p: string) => { const r = await fetch(p, { credentials: 'same-origin', headers: { accept: 'application/json' } }); const v = await r.json(); if (!r.ok) throw new Error(v.error ?? `HTTP ${r.status}`); return v }
+// G21：插件进了降级模式（状态目录被占着）时接口回 503 + code=state-locked，错误上带着锁的信息给横幅用
+const getJson = async (p: string) => { const r = await fetch(p, { credentials: 'same-origin', headers: { accept: 'application/json' } }); const v = await r.json(); if (!r.ok) { const e: any = new Error(v.error ?? `HTTP ${r.status}`); if (v.code === 'state-locked') e.locked = v; throw e } return v }
 const postJson = async (p: string, body: unknown) => {
   const r = await fetch(p, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-dsh-master': '1' }, body: JSON.stringify(body) })
   const v = await r.json().catch(() => ({})); if (!r.ok) throw new Error(v.error ?? `HTTP ${r.status}`); return v
@@ -343,15 +344,30 @@ function ensureStyle() {
   if (typeof document === 'undefined' || document.getElementById('dsh-master-panel-css')) return
   const s = document.createElement('style'); s.id = 'dsh-master-panel-css'; s.textContent = CSS; document.head.appendChild(s)
 }
-function usePoll<T>(fn: () => Promise<T>, deps: unknown[], ms = 5000): { data: T | undefined; error: string | undefined; reload: () => void } {
-  const [data, setData] = React.useState<T>(); const [error, setError] = React.useState<string>(); const [tick, setTick] = React.useState(0)
+function usePoll<T>(fn: () => Promise<T>, deps: unknown[], ms = 5000): { data: T | undefined; error: string | undefined; locked: any; reload: () => void } {
+  const [data, setData] = React.useState<T>(); const [error, setError] = React.useState<string>(); const [locked, setLocked] = React.useState<any>(); const [tick, setTick] = React.useState(0)
   React.useEffect(() => {
     let alive = true
-    const run = () => fn().then(v => { if (alive) { setData(v); setError(undefined) } }).catch(e => alive && setError(String(e.message ?? e)))
+    const run = () => fn().then(v => { if (alive) { setData(v); setError(undefined); setLocked(undefined) } }).catch(e => { if (alive) { setError(String(e.message ?? e)); setLocked(e?.locked) } })
     run(); const t = setInterval(run, ms)
     return () => { alive = false; clearInterval(t) }
   }, [...deps, tick])
-  return { data, error, reload: () => setTick(x => x + 1) }
+  return { data, error, locked, reload: () => setTick(x => x + 1) }
+}
+
+/** G21：状态目录被占着、插件没启动 ⇒ 说清楚谁占着，给一个要二次确认的「接管」。 */
+function LockedBanner({ info, onDone }: { info: any; onDone: () => void }) {
+  const [msg, setMsg] = React.useState<string>(); const [busy, setBusy] = React.useState(false)
+  const takeover = async () => {
+    if (!window.confirm(`确认没有别的 DSH 在用这个状态目录吗？\n\n接管会删掉 ${info.lockFile}，然后重新加载 dsh-master。两个 DSH 同时写同一个状态目录会弄坏数据。`)) return
+    setBusy(true)
+    try { const r = await postJson('/api/dsh-master/action', { action: 'takeover', confirm: true }); setMsg(r.message); setTimeout(onDone, 4000) }
+    catch (e: any) { setMsg(String(e?.message ?? e)) } finally { setBusy(false) }
+  }
+  return h('div', { className: 'dshm-err', 'data-testid': 'dshm-locked', role: 'alert' },
+    h('div', null, info.error),
+    h('div', { style: { marginTop: 8 } }, h('button', { className: 'dshm-btn', 'data-testid': 'dshm-takeover', disabled: busy, onClick: takeover }, '接管')),
+    msg && h('div', { 'data-testid': 'dshm-takeover-msg', style: { marginTop: 6 } }, msg))
 }
 
 // ---------------- Markdown（宿主组件；拿不到就纯文本）----------------
@@ -474,7 +490,7 @@ function Board({ sessionId }: { sessionId?: string }) {
           h('button', { className: 'dshm-btn', 'data-testid': 'dshm-view-hidden', 'aria-pressed': hiddenView, onClick: () => { setHiddenView(x => !x); setArchived(false); setNav({ view: 'list' }) } }, `已收起（${st.data?.hiddenCount ?? 0}）`),
           h('button', { className: 'dshm-btn', 'aria-pressed': n.view === 'sessions', onClick: () => setNav(n.view === 'sessions' ? { view: 'list' } : { view: 'sessions' }) }, `会话（${sessions.length}）`),
           notify.supported && h('button', { className: 'dshm-btn', 'aria-pressed': notify.on, onClick: notify.toggle, title: '有等你定或需要你处理的任务时提醒（60 秒内合并成一条）' }, notify.on ? '通知：开' : '通知：关')),
-        st.error && h('div', { className: 'dshm-err' }, st.error),
+        st.locked ? h(LockedBanner, { info: st.locked, onDone: st.reload }) : st.error && h('div', { className: 'dshm-err' }, st.error),
         h('div', { className: 'dshm-body' }, n.view === 'sessions' ? h(SessionsList, { sessions, now: st.data?.now, unenrolled: st.data?.unenrolled ?? [], onChanged: st.reload })
           : h(React.Fragment, null, h(SearchBar, { tasks: st.data?.tasks ?? [], q, setQ, fState, setFState, fOwner, setFOwner }),
             h(TaskList, { data: st.data && (q || fState || fOwner) ? { ...st.data, tasks: matchTasks(st.data.tasks ?? [], q, { state: fState, owner: fOwner }) } : st.data, mine, archived, view: viewName, onChanged: st.reload }),
@@ -866,7 +882,9 @@ function HeaderButton({ sessionId }: any) {
 function MainRedirect() {
   ensureStyle()
   const [v, setV] = React.useState<any>()
-  React.useEffect(() => { getJson('/api/dsh-master/projects').then(setV).catch(() => setV({ projects: [], legacyMaster: LEGACY_MASTER })) }, [])
+  const [locked, setLocked] = React.useState<any>() // G21：插件在降级模式（状态目录被占着）⇒ 入口页直接说明，别去开总管
+  const [tick, setTick] = React.useState(0)
+  React.useEffect(() => { getJson('/api/dsh-master/projects').then(x => { setLocked(undefined); setV(x) }).catch((e: any) => e?.locked ? setLocked(e.locked) : setV({ projects: [], legacyMaster: LEGACY_MASTER })) }, [tick])
   const projects: any[] = v?.projects ?? []
   // G10：legacyMaster 为 null ⇒ 没有启用旧单元（新装默认），没开张项目时给开张说明，不去打开不存在的旧总管
   const legacyOn = v ? v.legacyMaster !== null : true
@@ -874,6 +892,9 @@ function MainRedirect() {
     if (!v || projects.length || !legacyOn) return
     openSessionWith(v.legacyMaster ?? LEGACY_MASTER); const t = setTimeout(() => openBoard(), 900); return () => clearTimeout(t)
   }, [v])
+  if (locked) return h('div', { className: 'dshm', style: { padding: 24, height: 'auto' } },
+    h('h2', { style: { fontSize: 16, margin: '0 0 8px' } }, '总管看板 · dsh-master 没有启动'),
+    h(LockedBanner, { info: locked, onDone: () => setTick(x => x + 1) }))
   if (v && !projects.length && !legacyOn) return h('div', { className: 'dshm', 'data-testid': 'dshm-no-project', style: { padding: 24, height: 'auto' } },
     h('h2', { style: { fontSize: 16, margin: '0 0 8px' } }, '总管看板 · 还没有项目'),
     h('div', { className: 'dshm-meta', style: { lineHeight: 1.7 } },

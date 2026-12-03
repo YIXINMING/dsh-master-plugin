@@ -60,7 +60,7 @@ A single DSH session works well for a single task. Once you have several streams
 **A. Into your everyday profile (`web`).** Stop `dsh web`, then:
 
 ```sh
-dsh plugin --profile web add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.5/dsh-master-0.2.5.tgz
+dsh plugin --profile web add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.6/dsh-master-0.2.6.tgz
 ```
 
 Start `dsh web` again and reload the page. You can also install from npm: `dsh plugin --profile web add dsh-master`.
@@ -72,7 +72,7 @@ Start `dsh web` again and reload the page. You can also install from npm: `dsh p
 ```sh
 export DSH_HOME=~/.dsh-master DSH_AGENTS_HOME=~/.dsh-master/agents-home
 dsh --profile master --from-default-profile web --dump-config > /dev/null   # create the profile once
-dsh plugin --profile master add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.5/dsh-master-0.2.5.tgz
+dsh plugin --profile master add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.6/dsh-master-0.2.6.tgz
 dsh --profile master --port 3090                                            # then open http://127.0.0.1:3090
 ```
 
@@ -99,7 +99,7 @@ From 0.2.3 the plugin supports Windows, where DSH gives models a PowerShell tool
   - After installing Node or setting `DSH_HOME`, open a new terminal; an old one still has the old `PATH` / environment.
   - Create the workspace folder from your own (non-admin) account. A folder owned by Administrators makes DSH's sandbox fail to set permissions and every `pwsh` command fails.
   - `dsh web` and the desktop app can share one `DSH_HOME` (they share the model key), but they also share the plugin's state folder: do not run both at the same time, or the second one's plugin will not start.
-  - To install a downloaded `.tgz` into the desktop app, use **Plugins → Add plugin** and enter the file's path (for example `E:\Downloads\dsh-master-0.2.5.tgz`); the command line refuses to change the desktop app's profile.
+  - To install a downloaded `.tgz` into the desktop app, use **Plugins → Add plugin** and enter the file's path (for example `E:\Downloads\dsh-master-0.2.6.tgz`); the command line refuses to change the desktop app's profile.
 - The guard decides by what is written in the command, so a command that merely mentions a state folder (for example a commit message or a string containing `.dsh-master`) together with anything that is not read-only is refused too. Rephrase, or use the `read` / dsh-master tools.
 
 ## Quick start
@@ -141,7 +141,7 @@ Settings go in your profile's `cordis.patch.yml`:
 | `memberModels.allowed` | — | Models the master may give members (`[{ provider, model, note? }]`; the note is shown to the master). When set, only these; when not set, the models ticked under DSH **Settings → Subagent → model selection**; with neither, the master cannot pick. You can still change any session's model on the board. |
 | `sessionModel` | — | One model for every session the plugin creates (`{ provider, model }`). From 0.2.5 it applies to those sessions only and no longer changes your global default model (on DSH 0.2.1 it still does). A member's own model wins. |
 | `patrol.reviewStallMs` | `2700000` | Report a task that has waited this long for `master_review` (45 minutes; `0` turns it off). Not reported while the task has an open "needs you" question. |
-| `stateDir` | `$DSH_HOME/dsh-master` | Plugin state: SQLite databases, docs, backups. |
+| `stateDir` | `$DSH_HOME/dsh-master` | Plugin state: SQLite databases, docs, backups. One DSH at a time: two profiles that run dsh-master at the same time need different `stateDir`s. Don't put it on a network or sync drive. |
 | `legacy` | auto | The pre-project "single master" mode. New installs leave it `off`; set `active` only if you want one global master that is not tied to a project. |
 | `autoRecall` | `{ byFile: true, byTopic: true }` | Automatic devlog pushes before writes and before steps. |
 
@@ -163,6 +163,7 @@ Remove the plugin from the **Plugins** page, or run `dsh plugin --profile web re
 ## Known issues
 
 - **Per-member models need DSH 0.2.2 or later.** DSH 0.2.1 can only change a session's model by also changing your global default model, so on 0.2.1 the plugin refuses `master_spawn` with `model`, `master_set_model` and the board drop-down (before anything is created) and asks you to upgrade. Members then use DSH's default model. `sessionModel` on 0.2.1 still changes your default, as in 0.2.4. When the master's list comes from DSH's subagent setting, the same models are also what DSH subagents may use: if you want them to differ, list the master's models in `memberModels.allowed`.
+- **One state folder, one DSH.** The plugin locks its state folder. From 0.2.6 a lock left behind by a crashed DSH is taken over automatically, even if its pid now belongs to another process. If another live DSH really holds it, or the owner's start time cannot be read (on Windows this can happen for processes of another user), the board shows who holds it with a **Take over** button, and the `master_*` tools explain the same. Take over only when you are sure no other DSH uses that folder: two hosts writing the same databases corrupt them. On DSH 0.2.5 and earlier: stop DSH and delete `$DSH_HOME/dsh-master/.lock`.
 - **Every `git` command inside DSH fails with `missing config key GIT_CONFIG_KEY_0` (exit 128).** This happens when the environment that starts `dsh web` contains `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`: DSH's bash sandbox drops the `GIT_CONFIG_KEY_*` variables but passes the other two. It is not caused by this plugin. Workaround: start DSH with `unset GIT_CONFIG_COUNT` (or `env -u GIT_CONFIG_COUNT dsh web …`).
 - **The state-folder guard only sees what is written in the command.** It refuses commands that visibly write into the plugin's state folders (bash and PowerShell, including the `workdir` argument), but not a path assembled at run time from variables, a bash `cd` into the folder followed by a relative path, a script that writes files on its own, 8.3 short names, junctions / symlinks, a `subst` drive, a WSL `/mnt/…` path, or deleting a *parent* folder. The backstop is the out-of-band change check: the next time the plugin writes one of its own documents it notices the change, keeps the outside version in `drift-copies/` and patrol reports it. It cannot undo a deleted file or a changed `master.db` / `memory.db`.
 

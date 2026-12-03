@@ -70,7 +70,7 @@ dsh-master 把这些记账的活交给插件：
 **A. 装进日常 profile（`web`）。** 先停掉 `dsh web`，然后运行：
 
 ```sh
-dsh plugin --profile web add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.5/dsh-master-0.2.5.tgz
+dsh plugin --profile web add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.6/dsh-master-0.2.6.tgz
 ```
 
 再启动 `dsh web`，刷新网页。也可以从 npm 装：`dsh plugin --profile web add dsh-master`。
@@ -82,7 +82,7 @@ dsh plugin --profile web add https://github.com/ZhuFrank/dsh-master-plugin/relea
 ```sh
 export DSH_HOME=~/.dsh-master DSH_AGENTS_HOME=~/.dsh-master/agents-home
 dsh --profile master --from-default-profile web --dump-config > /dev/null   # 第一次：建 profile
-dsh plugin --profile master add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.5/dsh-master-0.2.5.tgz
+dsh plugin --profile master add https://github.com/ZhuFrank/dsh-master-plugin/releases/download/v0.2.6/dsh-master-0.2.6.tgz
 dsh --profile master --port 3090                                            # 打开 http://127.0.0.1:3090
 ```
 
@@ -109,7 +109,7 @@ dsh plugin --profile web add link:$PWD/packages/dsh-master
   - 装完 Node、设好 `DSH_HOME` 之后要开一个新终端，旧终端里还是旧的 `PATH` / 环境变量。
   - 工作目录用自己的账号（非管理员）建。所有者是 Administrators 的目录，DSH 沙盒加不上权限，`pwsh` 命令全会失败。
   - `dsh web` 和桌面端可以共用一个 `DSH_HOME`（模型 key 共用），但插件状态目录也是共用的：两边别同时开，后开的那个插件起不来。
-  - 桌面端装下载好的 `.tgz`：在「插件 → 添加插件」里填文件路径（比如 `E:\Downloads\dsh-master-0.2.5.tgz`）；命令行改不了桌面端的配置，会被拒绝。
+  - 桌面端装下载好的 `.tgz`：在「插件 → 添加插件」里填文件路径（比如 `E:\Downloads\dsh-master-0.2.6.tgz`）；命令行改不了桌面端的配置，会被拒绝。
 - 守卫按命令里写出来的东西判断：命令里只要提到状态目录（比如提交说明或字符串里写了 `.dsh-master`），又带着不是只读的命令，也会被拦。换个说法，或者改用 `read` / dsh-master 工具。
 
 ## 快速上手
@@ -151,7 +151,7 @@ dsh plugin --profile web add link:$PWD/packages/dsh-master
 | `memberModels.allowed` | — | 总管能给成员挑的模型（`[{ provider, model, note? }]`，note 给总管看）。写了就只用这些；没写就用 DSH **设置 → 子智能体 → 模型选择** 里勾的；两样都没有，总管就不能挑。你在看板上仍可以给任何会话换模型。 |
 | `sessionModel` | — | 插件建的所有会话都用这个模型（`{ provider, model }`）。0.2.5 起只改这些会话，不再顺带改你的全局默认模型（DSH 0.2.1 上照旧会改）。成员自己指定的模型优先。 |
 | `patrol.reviewStallMs` | `2700000` | 任务等 `master_review` 超过这么久就报出来（45 分钟；`0` 关掉）。任务挂着没答的「等你定」时不报。 |
-| `stateDir` | `$DSH_HOME/dsh-master` | 插件状态目录：SQLite 数据库、文档、备份。 |
+| `stateDir` | `$DSH_HOME/dsh-master` | 插件状态目录：SQLite 数据库、文档、备份。同一时间只能一个 DSH 用：两个 profile 同时跑 dsh-master 要配不同的 `stateDir`。别放在网络盘或同步盘上。 |
 | `legacy` | 自动 | 不分项目、全局只有一个总管的早期形态。新装默认 `off`；只有想要一个不绑项目的全局总管时，才写 `active`。 |
 | `autoRecall` | `{ byFile: true, byTopic: true }` | 写文件前、每一步开始前自动推送 devlog 前情。 |
 
@@ -182,6 +182,7 @@ dsh plugin --profile web add link:$PWD/packages/dsh-master
 ## 已知问题
 
 - **给成员单独挑模型需要 DSH 0.2.2 及以上。** DSH 0.2.1 给一个会话换模型时会顺带改掉你的全局默认模型，所以在 0.2.1 上，带 `model` 的 `master_spawn`、`master_set_model` 和看板的下拉都会在建任何东西之前拒绝，提示升级；成员都用 DSH 的默认模型。`sessionModel` 在 0.2.1 上照旧会改你的默认模型（和 0.2.4 一样）。总管的清单取自 DSH 子智能体设置时，这几个模型也就是 DSH 子智能体能用的；想分开的话，把总管的清单写进 `memberModels.allowed`。
+- **一个状态目录同一时间只给一个 DSH 用。** 插件会给状态目录加锁。0.2.6 起，崩溃的 DSH 留下的锁会自动接管，哪怕锁里的 pid 已经被别的进程用上。另一个活着的 DSH 真占着，或者查不到持锁进程的启动时间（Windows 上别的用户的进程可能查不到）时，看板会写明谁占着、给一个「接管」按钮，`master_*` 工具也回同样的说明。只有确认没有别的 DSH 在用这个目录时才接管：两个宿主同写一个库会把它弄坏。0.2.5 及以前：停掉 DSH 后删 `$DSH_HOME/dsh-master/.lock`。
 - **DSH 里所有 `git` 命令都报 `missing config key GIT_CONFIG_KEY_0`、退出码 128。** 原因是启动 `dsh web` 的环境里带着 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`：DSH 的 bash 沙盒会去掉 `GIT_CONFIG_KEY_*`，却把另外两个传了进去。这不是本插件引起的。绕法：启动 DSH 前先 `unset GIT_CONFIG_COUNT`（或用 `env -u GIT_CONFIG_COUNT dsh web …` 启动）。
 - **状态目录守卫只看得到命令里写出来的东西。** 命令里看得出要往插件状态目录里写的（bash 和 PowerShell 都算，也认 `workdir` 参数）会被拦；但运行时用变量拼出来的路径、bash 里先 `cd` 进去再写相对路径、自己写文件的脚本、8.3 短文件名、目录联接 / 符号链接、`subst` 映射的盘符、WSL 的 `/mnt/…` 路径、删掉**上级**目录，都看不出来。兜底是带外改动检测：插件下次写自己的文档时发现被改过，把外面的版本另存到 `drift-copies/`，巡检会报出来。删掉的文件、被改的 `master.db` / `memory.db` 救不回来。
 

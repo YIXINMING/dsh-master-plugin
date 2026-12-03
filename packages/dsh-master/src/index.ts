@@ -16,7 +16,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { MemoryLayer } from 'dsh-master-devlog'
 import { Store } from './store.ts'
 import { Delivery, SOURCE_KIND } from './delivery.ts'
-import { Core, ToolInputError, TERMINAL_TASK_STATES, type ToolSpec } from './core.ts'
+import { Core, ToolInputError, TERMINAL_TASK_STATES, MASTER_ID, type ToolSpec } from './core.ts'
 import { DshPorts, PRESET_IDS } from './dsh-port.ts'
 import { toolOutput } from './tool-output.ts'
 import { pausedInfo, setPaused } from './pause.ts'
@@ -25,7 +25,8 @@ import { guardDecision, bashWriteTargets, fileToolTarget, effectiveCwd } from '.
 import { pwshWriteTargets } from './guard-pwsh.ts'
 import { denyText, fsConflict, CONFLICT_HINT, rel as relPath } from './claims.ts'
 import { waitService } from './services.ts'
-import { acquireStateLock } from './lock.ts'
+import { tryStateLock, takeoverReasonText } from './lock.ts'
+import { applyLocked } from './locked-mode.ts'
 import { systemClock, bjtIso, bjtStamp } from './time.ts'
 import { rolePrompt } from './prompts.ts'
 import { Patrol } from './patrol.ts'
@@ -122,8 +123,17 @@ export interface Unit {
 export function apply(ctx: any, config: Config = {}): void {
   const home = process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh')
   const stateDir = path.resolve(config.stateDir ?? path.join(home, 'dsh-master'))
-  const release = acquireStateLock(stateDir)
-  ctx.effect(() => release)
+  // G21（issue #1）：被占着时不再抛错让插件整个消失，进降级模式把原因说清楚；陈旧锁（pid 被复用、重启过）自动接管
+  const lock = tryStateLock(stateDir)
+  if (!lock.ok) {
+    applyLocked(ctx, lock.locked, {
+      isMaster: (agent: any) => agent?.id === MASTER_ID || agent?.session?.header?.agentPreset === MASTER_PRESET,
+      log: (msg: string) => { const l = ctx.logger; (l?.error ?? l?.warn ?? l?.info)?.call(l, `[dsh-master] ${msg}`) },
+    })
+    if (config.debugControl) registerLockedDebug(ctx)
+    return
+  }
+  ctx.effect(() => lock.release)
   const ports = new DshPorts(ctx, { sessionModel: config.sessionModel, permissionPreset: config.permissionPreset ?? 'danger-full-access', memberModels: config.memberModels?.allowed }, config.faultFile)
   const r = config.rate ?? {}
   const deliveryOpts = {
@@ -212,6 +222,11 @@ export function apply(ctx: any, config: Config = {}): void {
     return u
   }
   const legacy = makeUnit(LEGACY, legacyStore, legacyMem, path.join(stateDir, 'backups'))
+  if (lock.takeover) {
+    const { owner, reason } = lock.takeover
+    warn('接管了陈旧的状态目录锁（%s）：原 pid %s，写于 %s', takeoverReasonText(reason), owner.pid, owner.at ?? '未知')
+    legacyStore.addEvent({ at: bjtIso(systemClock()), type: 'state/lock-takeover', data: { reason, owner } })
+  }
 
   const registry = new ProjectRegistry(path.join(stateDir, 'projects.db'), systemClock)
   ctx.effect(() => () => { try { registry.db.close() } catch {} })
@@ -738,6 +753,43 @@ ${list}
   if (config.debugControl) registerDebug(ctx, { units, legacy, unitOf, ports, heavy, registry, waiting, rescanWaiting, onSessionCreated, startup, openLog })
 }
 
+/** 调试接口：读宿主里一个会话的记录（用户消息、助手消息、工具调用 / 结果）。 */
+async function hostHistory(ctx: any, sid: string): Promise<unknown[]> {
+  const out: unknown[] = []
+  await ctx.sessionPersistence.flush()
+  const h = await ctx.sessionPersistence.open(sid, 'read')
+  try {
+    for (let o = 0; ;) { const { events } = await h.read(o, 512); if (!events.length) break
+      for (const e of events) {
+        if (e.type === 'user/message') out.push({ type: e.type, id: e.data?.id, source: e.data?.source?.kind, text: (e.data?.content ?? []).map((c: any) => c.text ?? '').join('') })
+        else if (e.type === 'assistant/message') out.push({ type: e.type, text: (e.data?.message?.content ?? []).map((c: any) => c.text ?? '').join('') })
+        else if (e.type === 'tool/call' || e.type === 'tool/result') out.push({ type: e.type, data: JSON.stringify(e.data).slice(0, 600) })
+      }
+      o += events.length }
+  } finally { if (typeof h[Symbol.asyncDispose] === 'function') await h[Symbol.asyncDispose](); else await h.close?.() }
+  return out
+}
+
+/** G21：降级模式下的测试驱动接口（配置里显式打开才有）：就绪（带 locked）、给会话发消息、读会话记录。 */
+function registerLockedDebug(ctx: any): void {
+  const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(v)) }
+  const body = (req: IncomingMessage) => new Promise<any>((ok, bad) => { let s = ''; req.on('data', c => { s += c; if (s.length > 131072) bad(new Error('too big')) }); req.on('end', () => { try { ok(s ? JSON.parse(s) : {}) } catch (e) { bad(e) } }) })
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/dsh-master-debug', handler: async (req: IncomingMessage, res: ServerResponse) => {
+    try {
+      const host = (req.headers.host ?? '').replace(/:\d+$/, '')
+      if (host !== '127.0.0.1' && host !== 'localhost') return json(res, 403, { error: 'loopback only' })
+      const url = new URL(req.url ?? '/', 'http://x'); const p = url.pathname.slice('/dsh-master-debug'.length)
+      if (p === '/ready') return json(res, 200, { ready: true, locked: true })
+      if (p === '/history') return json(res, 200, await hostHistory(ctx, url.searchParams.get('sessionId') ?? MASTER_ID))
+      if (p === '/prompt') {
+        const b = await body(req)
+        return json(res, 200, await ctx.sessionController.prompt({ requestId: b.requestId ?? `dbg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, sessionId: b.sessionId, mode: b.mode ?? 'queue', content: [{ type: 'text', text: b.text }] }, AbortSignal.timeout(30_000)))
+      }
+      return json(res, 503, { error: 'dsh-master 在降级模式（状态目录被占着）', locked: true })
+    } catch (e: any) { return json(res, 500, { error: String(e?.message ?? e) }) }
+  } }))
+}
+
 /** 测试驱动接口：只认 127.0.0.1 / localhost，配置里显式打开才有。?project=<ID> 选项目单元，不带就是旧单元。 */
 function registerDebug(ctx: any, d: { units: Map<string, Unit>; legacy: Unit; unitOf: (s?: string) => Unit | undefined; ports: DshPorts; heavy: HeavyQueue; registry: ProjectRegistry; waiting: WaitingTracker; rescanWaiting: () => Promise<unknown>; onSessionCreated: (s: any) => Promise<unknown>; startup: { ready: boolean }; openLog: unknown[] }): void {
   const { waiting, rescanWaiting, ports } = d
@@ -777,22 +829,7 @@ function registerDebug(ctx: any, d: { units: Map<string, Unit>; legacy: Unit; un
       }
       if (p === '/host-sessions') return json(res, 200, await (ctx as any).sessionController.list({}, AbortSignal.timeout(10_000)))
       if (p === '/status') return json(res, 200, { [core.masterId]: ports.status(core.masterId), ...Object.fromEntries(store.listSessions().map(s => [s.id, ports.status(s.id)])) })
-      if (p === '/history') {
-        const sid = url.searchParams.get('sessionId') ?? core.masterId
-        const out: unknown[] = []
-        await ctx.sessionPersistence.flush()
-        const h = await ctx.sessionPersistence.open(sid, 'read')
-        try {
-          for (let o = 0; ;) { const { events } = await h.read(o, 512); if (!events.length) break
-            for (const e of events) {
-              if (e.type === 'user/message') out.push({ type: e.type, id: e.data?.id, source: e.data?.source?.kind, text: (e.data?.content ?? []).map((c: any) => c.text ?? '').join('') })
-              else if (e.type === 'assistant/message') out.push({ type: e.type, text: (e.data?.message?.content ?? []).map((c: any) => c.text ?? '').join('') })
-              else if (e.type === 'tool/call' || e.type === 'tool/result') out.push({ type: e.type, data: JSON.stringify(e.data).slice(0, 600) })
-            }
-            o += events.length }
-        } finally { if (typeof h[Symbol.asyncDispose] === 'function') await h[Symbol.asyncDispose](); else await h.close?.() }
-        return json(res, 200, out)
-      }
+      if (p === '/history') return json(res, 200, await hostHistory(ctx, url.searchParams.get('sessionId') ?? core.masterId))
       if (req.method !== 'POST') return json(res, 405, {})
       if (p === '/redeliver') { // 绕过库直接再投一次已投过的消息：验证 DSH 侧按消息 ID 去重
         const b = await body(req)

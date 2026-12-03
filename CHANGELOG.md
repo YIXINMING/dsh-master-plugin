@@ -2,6 +2,30 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.6
+
+Thanks to [specteryang](https://github.com/specteryang) for reporting the problem below in
+[issue #1](https://github.com/ZhuFrank/dsh-master-plugin/issues/1), with the root cause and a way to reproduce it.
+
+### Fixed
+- **dsh-master no longer refuses to start because an unrelated process got the old pid** ([#1](https://github.com/ZhuFrank/dsh-master-plugin/issues/1)).
+  When DSH exits without a normal shutdown (crash, killed, power loss), the plugin's lock `$DSH_HOME/dsh-master/.lock` stays on
+  disk. Up to 0.2.5 the plugin only asked "is that pid alive?", so once any other process got the same pid, dsh-master refused
+  to activate: every `master_*` tool became "unknown tool", the board disappeared and the reason was one line in the host log.
+  The lock now also records when its owner process started and the boot time. When the pid in the lock is alive and is not
+  this process, the plugin checks whether it is really the owner: a lock written before this boot is stale; otherwise the
+  process's start time is compared with the lock (`ps` on macOS, `/proc` on Linux, `Get-Process` on Windows; only on a
+  conflict). A process that started after the lock was written cannot be its owner. Locks written by 0.2.4 / 0.2.5 are
+  recognized the same way, so you don't need to delete the file by hand after upgrading. Takeovers are recorded as
+  `state/lock-takeover` events.
+
+### Changed
+- **When the state folder really is in use, the plugin says so instead of disappearing.** If another live DSH holds the lock,
+  or the owner's start time cannot be read (so the plugin can't be sure), dsh-master starts in a reduced mode: the board
+  shows who holds the lock and a **Take over** button (asks for confirmation, removes only the lock it showed you, then
+  reloads the plugin), the `master_*` tools answer with the same explanation, and the host log has it as an error.
+  Two profiles that load dsh-master at the same time still need separate `stateDir`s.
+
 ## 0.2.5
 
 The idea and the first implementation of the per-member model, and the three fixes below, came from
@@ -89,6 +113,24 @@ the model picker in DSH uses) is avoided on purpose: it also saves the choice as
 # 更新记录
 
 更早的版本（0.1.0 – 0.2.3）：见各个 [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases) 的说明。
+
+## 0.2.6
+
+感谢 [specteryang](https://github.com/specteryang) 在 [issue #1](https://github.com/ZhuFrank/dsh-master-plugin/issues/1)
+里报告了下面这个问题，还给出了根因和复现方法。
+
+### 修复
+- **不会再因为旧 pid 被一个无关进程用上就拒绝启动**（[#1](https://github.com/ZhuFrank/dsh-master-plugin/issues/1)）。
+  DSH 没走正常停机（崩溃、被强杀、断电）时，插件的锁 `$DSH_HOME/dsh-master/.lock` 会留在盘上。0.2.5 及以前只问「这个 pid 活着吗」，
+  所以只要别的进程用上了同一个 pid，dsh-master 就拒绝激活：`master_*` 全部变成 unknown tool，看板消失，原因只在宿主日志里一行。
+  现在锁里还记持锁进程的启动时间和开机时间。锁里的 pid 活着、又不是本进程时，核一下它是不是真的持锁者：锁写在本次开机之前 ⇒ 陈旧；
+  否则比较那个进程的启动时间（macOS 用 `ps`，Linux 读 `/proc`，Windows 用 `Get-Process`；只在冲突时查）——启动晚于写锁时间的进程不可能是持锁者。
+  0.2.4 / 0.2.5 写的旧锁也这样识别，升级后不用手动删。接管会记一条 `state/lock-takeover` 事件。
+
+### 改了
+- **状态目录真被占着时，插件会说清楚，而不是悄悄消失。** 另一个活着的 DSH 持着锁，或者查不到持锁进程的启动时间（没法确认）时，
+  dsh-master 以降级模式启动：看板写明锁被谁占着，给一个「接管」按钮（要二次确认，只删当时给你看的那一把锁，然后重新加载插件）；
+  `master_*` 工具回同样的说明；宿主日志按错误级别写。两个 profile 要同时加载 dsh-master，仍然要各配一个 `stateDir`。
 
 ## 0.2.5
 

@@ -1134,6 +1134,17 @@ const MUTATIONS = [
     find: "    if (reviewStall > 0) for", replace: "    if (false) for", cmd: g20u('runtime-fixes')('超过阈值') },
   { id: 'pr2-guard-segs', what: '（PR #2 ④）守卫段名规则退回「任何同名段都算」（带 $ 的接口地址被误拦）', file: GP('guard-pwsh.ts'),
     find: "        const isTarget = prev === undefined || prev === '' || codeish || prev === parentBase || prev.startsWith('$')", replace: "        const isTarget = true", cmd: g20u('runtime-fixes')('port') },
+  // G21（issue #1）：状态锁 pid 复用
+  { id: 'g21-no-boot', what: '（G21）不按开机时间判（锁写在开机前也要去查启动时间）', file: GP('lock.ts'),
+    find: "  if (written !== undefined && written < probe.bootAt() - BOOT_SLACK_MS) return { stale: true, reason: 'rebooted' }\n", replace: "", cmd: g20u('g21-lock')('开机之前') },
+  { id: 'g21-no-start', what: '（G21）不核启动时间（= 0.2.5：pid 活着就算占用）——issue #1 回归', file: GP('lock.ts'),
+    find: "  if (written !== undefined && s > written + START_SLACK_MS) return { stale: true, reason: 'pid-reused' }\n", replace: "", cmd: g20u('g21-lock')('issue #1 回归') },
+  { id: 'g21-unknown-takeover', what: '（G21）查不到启动时间就接管（可能两个宿主同写一个库）', file: GP('lock.ts'),
+    find: "  if (s === undefined || !Number.isFinite(s)) return { stale: false, reason: 'unknown' }\n", replace: "  if (s === undefined || !Number.isFinite(s)) return { stale: true, reason: 'dead' }\n", cmd: g20u('g21-lock')('查不到启动时间') },
+  { id: 'g21-throw', what: '（G21）被占着时照旧抛错（插件整个消失、master_* 变 unknown tool）', file: GP('index.ts'),
+    find: "  if (!lock.ok) {\n", replace: "  if (!lock.ok) { throw new Error(lock.locked.message) }\n  if (false as boolean) {\n", cmd: e2eOne('g21-lock'), build: true },
+  { id: 'g21-no-reenter', what: '（G21）同一进程（热替换）不再重入', file: GP('lock.ts'),
+    find: "      if (owner.pid === pid) return { ok: true, release: () => release(file, pid) } // 同一进程（热替换）重入\n", replace: "", cmd: g20u('g21-lock')('热替换') },
 ]
 
 const args = process.argv.slice(2)
