@@ -42,7 +42,7 @@ import { ProjectRegistry, projectPaths, memberPrefixOf, projectDotDir, findProje
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export const name = 'dsh-master'
-export const inject = ['agents', 'sessionController', 'sessionPersistence', 'workspaceRegistry', 'tools', 'webServer', 'connection', 'permissionPresets', 'systemPrompt']
+export const inject = ['agents', 'sessionController', 'sessionPersistence', 'workspaceRegistry', 'tools', 'webServer', 'connection', 'permissionPresets', 'approval', 'systemPrompt']
 
 export interface Config {
   /** G11-1 消息直送（默认开）：用户在成员会话里直接说话不叫醒总管、看板「回答等你定」直投负责成员、巡检报要紧的直接对话。false ⇒ 旧行为。 */
