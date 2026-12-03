@@ -2,6 +2,15 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.10
+
+### Changed
+- Member chips show the member id and the task ids only; busy / idle / not-loaded moved into a coloured dot and the
+  tooltip, instead of repeating「未加载·没活」on every chip.
+- Row actions (`☆` / 收起 / 归档 / 叫法) and the focus star are invisible until the row is hovered, focused or the
+  device is touch.
+- Group headers stick to the top of the list while scrolling.
+
 ## 0.2.9
 
 Our own release. Second pass on the board, now aimed at the three things that still made the panel feel crowded.

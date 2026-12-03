@@ -383,6 +383,17 @@ button.dshm-gate.dshm-ref{text-decoration:none;font-size:11px;padding:1px 5px;ma
 /* 成员芯片：永远一行，横滑，不换行 */
 .dshm-sb [data-testid=dshm-sb-members]{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
 .dshm-sb [data-testid=dshm-sb-members]::-webkit-scrollbar{display:none}
+/* 成员芯片：前面一个小圆点表示忙闲（取代「未加载·没活」那句话） */
+.dshm-sb [data-testid=dshm-sb-members] .dshm-btn{display:inline-flex;align-items:center;gap:5px;color:var(--dshm-mute)}
+.dshm-sb [data-testid=dshm-sb-members] .dshm-btn::before{content:"";width:6px;height:6px;border-radius:50%;background:color-mix(in srgb,var(--dshm-mute) 55%,transparent);flex:none}
+.dshm-sb [data-testid=dshm-sb-members] .dshm-btn[data-live=running]::before{background:var(--dshm-run)}
+.dshm-sb [data-testid=dshm-sb-members] .dshm-btn[data-live=idle]::before{background:color-mix(in srgb,var(--dshm-ok) 70%,transparent)}
+/* 行内操作：平时不显示，划过 / 键盘聚焦才出来（移动端常显） */
+.dshm-rowact,.dshm-focus{opacity:0;transition:opacity .12s ease}
+.dshm-rowwrap:hover .dshm-rowact,.dshm-rowwrap:hover .dshm-focus,.dshm-rowact:focus-visible,.dshm-focus:focus-visible,.dshm-rowwrap:focus-within .dshm-rowact{opacity:1}
+.dshm-touch .dshm-rowact,.dshm-touch .dshm-focus{opacity:1}
+/* 分组标题滚动时贴顶，扫列表不丢上下文 */
+.dshm-grp-btn{position:sticky;top:0;z-index:2;background:color-mix(in srgb,var(--dsw-alias-bg-l1,#fff) 92%,transparent);backdrop-filter:blur(6px)}
 `
 function ensureStyle() {
   if (typeof document === 'undefined' || document.getElementById('dsh-master-panel-css')) return
@@ -564,8 +575,9 @@ function StatusBar({ sb, now, waiting, tasks, onAsks, onTask }: { sb: any; now?:
       count('waiting', '等你点', sb.counts.waiting, waiting[0] ? () => openSessionWith(waiting[0].session) : undefined),
       count('blocked', '受阻', sb.counts.blocked, blocked ? () => onTask(blocked.id) : undefined)),
     sb.members.length > 0 && h('div', { className: 'dshm-tools wrap', 'data-testid': 'dshm-sb-members' },
-      ...sb.members.map((m: any) => h('button', { key: m.id, className: 'dshm-btn', 'data-member': m.id, 'data-live': m.live, onClick: () => openSessionWith(m.id), title: m.title },
-        `${m.id} ${live(m.live)}${m.tasks.length ? ` · ${m.tasks.map((t: any) => `${t.id}${t.gate ? `/${t.gate}` : ''}${t.state === '受阻' ? '（受阻）' : ''}`).join('、')}` : ' · 没活'}`))))
+      ...sb.members.map((m: any) => h('button', { key: m.id, className: 'dshm-btn', 'data-member': m.id, 'data-live': m.live, onClick: () => openSessionWith(m.id), title: `${m.title ?? m.id} · ${live(m.live)}${m.tasks.length ? '' : ' · 没活'}` },
+        // 0.2.10：只留编号和任务号，忙闲看前面那个小圆点（data-live），不再每个芯片都写一句「未加载·没活」
+        `${m.id}${m.tasks.length ? ` · ${m.tasks.map((t: any) => `${t.id}${t.gate ? `/${t.gate}` : ''}${t.state === '受阻' ? '（受阻）' : ''}`).join('、')}` : ''}`))))
 }
 
 /** G6-3 未入编：项目工作区里用别的预设建的会话（看得到，但不归总管管）。 */
