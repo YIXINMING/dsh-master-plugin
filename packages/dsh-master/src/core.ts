@@ -58,9 +58,28 @@ export const REPORT_BODY_MAX = 1500
 const clipBody = (body: string) => body.length > REPORT_BODY_MAX ? `${body.slice(0, REPORT_BODY_MAX)}…\n（正文 ${body.length} 字，这里截断到前 ${REPORT_BODY_MAX} 字；全文在看板这件任务的时间线和任务书「执行回报」里）` : body
 
 export type LiveStatus = 'running' | 'idle' | 'cold'
+/** 一条被授权的模型路由（宿主设置里勾选的）。 */
+export interface AllowedRoute { provider: string; model: string }
+/** 授权路由 + 宿主目录里的显示名 + 配置里的备注 + 现在能不能用（给总管挑模型时看）。只放有值的字段。 */
+export interface ModelChoice extends AllowedRoute { name?: string; note?: string; available?: boolean }
+/** 总管能挑的模型和来源：config = 插件配置 memberModels.allowed；host = 宿主「子智能体 → 模型选择」；none = 都没有。 */
+export interface AllowedModels { source: 'config' | 'host' | 'none'; models: ModelChoice[] }
+/** 宿主模型目录里现在能用的一个模型（看板下拉用）。 */
+export interface CatalogModel extends AllowedRoute { name?: string; providerName?: string }
+export const routeKey = (r: AllowedRoute) => `${r.provider}/${r.model}`
 export interface SessionPort {
   /** preset：权限预设（G6-4 项目成员默认「工作区内修改」）；不给就用插件配置的默认值。 */
-  ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined }): Promise<void>
+  ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined }): Promise<void>
+  /** 总管能挑的模型（插件配置 memberModels.allowed 优先，其次宿主「子智能体 → 模型选择」）。 */
+  allowedModels(): Promise<AllowedModels>
+  /** 宿主能不能只给一个会话选模型、不改全局默认（DSH 0.2.2 起）。probe：拿哪个已有会话来看。 */
+  modelSupported(probeSessionId: string): Promise<boolean>
+  /** 宿主目录里现在能用的模型；目录拿不到就抛错。 */
+  catalogModels(): Promise<CatalogModel[]>
+  /** 给已有会话换模型（只改这个会话）。返回换之前的模型。 */
+  selectModel(id: string, route: AllowedRoute): Promise<{ from?: AllowedRoute }>
+  /** 会话现在实际用的模型（会话没加载 / 宿主不支持 ⇒ undefined）。 */
+  currentModel(id: string): AllowedRoute | undefined
   status(id: string): LiveStatus
   lastAssistantText(id: string): Promise<string | undefined>
 }
@@ -238,11 +257,16 @@ export class Core {
   // ---------------- 总管工具 ----------------
   private masterTools(): ToolSpec[] {
     return [
-      { name: 'master_spawn', description: `新建（或确认已存在）一个执行会话，加入花名册。会话 ID 为 ${this.memberPrefix}<name>，永久不变；之后派活即唤醒。${this.opts.projectRoot ? `工作目录固定是项目根 ${this.opts.projectRoot}。` : ''}`,
+      { name: 'master_spawn', description: `新建（或确认已存在）一个执行会话，加入花名册。会话 ID 为 ${this.memberPrefix}<name>，永久不变；之后派活即唤醒。${this.opts.projectRoot ? `工作目录固定是项目根 ${this.opts.projectRoot}。` : ''}可选 model 给这个成员指定模型（只能挑授权清单里的，见 master_models）；不写就用 DSH 的默认模型（不是总管当前的模型）。`,
         parameters: this.opts.projectRoot
-          ? schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 docs、ui'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）') }, ['name', 'title'])
-          : schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 3d、temp'), cwd: S('执行会话的工作目录（绝对路径，必须存在）'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）') }, ['name', 'cwd', 'title']),
+          ? schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 docs、ui'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）'), model: S('这个成员用哪个模型（可选）：授权清单里的 provider/model，或清单里只出现一次的模型名；见 master_models') }, ['name', 'title'])
+          : schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 3d、temp'), cwd: S('执行会话的工作目录（绝对路径，必须存在）'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）'), model: S('这个成员用哪个模型（可选）：授权清单里的 provider/model，或清单里只出现一次的模型名；见 master_models') }, ['name', 'cwd', 'title']),
         run: (a, caller) => this.spawn(obj(a), caller) },
+      { name: 'master_models', description: '列出能给成员挑的模型（授权清单：插件配置 memberModels.allowed，没写就用 DSH「设置 → 子智能体 → 模型选择」里勾的）。给成员指定模型前先看这里；available=false 的现在用不了。',
+        parameters: schema({}, []), run: () => this.models() },
+      { name: 'master_set_model', description: '给已有成员换模型（只能挑授权清单里的，只改这个成员，不动用户的全局默认）。成员正在跑时下一步就换，这一轮剩下的步骤也用新模型，提示缓存会掉 ⇒ 尽量在它空闲时换；换活换模型更好的做法是新建一个指定模型的成员。',
+        parameters: schema({ name: S('执行会话 ID 或名字'), model: S('授权清单里的 provider/model，或清单里只出现一次的模型名') }, ['name', 'model']),
+        run: (a, caller) => this.setModel(obj(a), caller) },
       { name: 'master_dispatch', description: '给执行会话派一件任务（轻任务 L<月日>-<序号> 或重任务 T<三位数>）。重任务必须给闸门、预计耗时、产物目录、续跑方式。同样的派活重复调用不会重复投递。',
         parameters: schema({ task: S('任务 ID：T005 或 L1103-1'), kind: S('light 或 heavy', { enum: ['light', 'heavy'] }), title: S('一句话标题'), to: S('执行会话 ID 或名字'), gate: S('重任务当前闸门，如 G1'), text: S('派活说明（要自足，执行会话看不到你和用户的对话）'),
           expected: S('重任务：预计耗时'), output: S('重任务：产物目录'), resume: S('重任务：续跑方式（断了从哪接着做）'),
@@ -375,15 +399,95 @@ export class Core {
     const purpose = str(a, 'purpose', { max: 80 })
     if (!path.isAbsolute(cwd) || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new ToolInputError(`cwd 必须是存在的绝对路径目录：${cwd}`)
     const id = this.memberPrefix + name
+    // 先解析、核宿主支持、核目录，全过了才建会话（0.2.1 上不留半成品，G19-2 必改 2）
+    const model = await this.resolveModel(str(a, 'model'), caller)
     const now = this.clock()
     const existed = this.store.getSession(id)
     this.store.upsertSession({ id, role: 'exec', title, cwd, handbook, created_at: existed?.created_at ?? bjtIso(now) })
     if (purpose) this.store.setMeta(`purpose:${id}`, purpose)
     if (wt) this.store.setMeta(`worktree:${id}`, wt)
     this.store.addEvent({ at: bjtIso(now), session: id, type: existed ? 'session/reopened' : 'session/spawned', data: { by: caller, cwd, title } })
-    await this.port.ensureSession({ id, cwd, title, role: 'exec', preset: root ? (this.opts.memberPreset ?? 'workspace-write') : undefined })
+    const before = model ? this.port.currentModel(id) : undefined
+    await this.port.ensureSession({ id, cwd, title, role: 'exec', preset: root ? (this.opts.memberPreset ?? 'workspace-write') : undefined, model })
+    if (model) this.recordModel(id, model, caller, before, 'spawn')
     this.ensureHandbook(id)
-    return { id, status: this.port.status(id), existed: Boolean(existed), ...(wt ? { worktree: wt } : {}), ...(this.opts.mem ? { handbook: this.opts.mem.docs.abs(this.handbookFile(id, handbook)) } : {}) }
+    return { id, status: this.port.status(id), existed: Boolean(existed), ...(model ? { model } : {}), ...(wt ? { worktree: wt } : {}), ...(this.opts.mem ? { handbook: this.opts.mem.docs.abs(this.handbookFile(id, handbook)) } : {}) }
+  }
+
+  /** master_models：授权清单 + 来源；清单空时说清楚去哪里配。 */
+  async models() {
+    const r = await this.port.allowedModels()
+    return { source: r.source, models: r.models,
+      ...(r.models.length ? {} : { hint: '还没有授权可挑的模型：在 DSH「设置 → 子智能体 → 模型选择」里打开并勾几个，或在插件配置里写 memberModels.allowed（[{provider, model, note}]）。没授权时不能给成员指定模型，成员都用 DSH 的默认模型。' }) }
+  }
+
+  /**
+   * 把总管给的 model 解析成一条被授权、现在能用的路由；任何一步不过都在建会话 / 换模型之前抛错：
+   * ① 授权清单里有（provider/model，或清单里只出现一次的模型名）；② 宿主支持只给一个会话选模型（0.2.1 不支持）；③ 宿主目录里现在有这个模型。
+   */
+  private async resolveModel(raw: string | undefined, caller: string): Promise<AllowedRoute | undefined> {
+    if (raw === undefined) return undefined
+    const { models: allowed } = await this.port.allowedModels()
+    if (!allowed.length) throw new ToolInputError('还没有授权可挑的模型：在 DSH「设置 → 子智能体 → 模型选择」里打开并勾几个，或在插件配置里写 memberModels.allowed。现在不能给成员指定模型（不写 model 就用 DSH 的默认模型）。')
+    const list = allowed.map(routeKey).join('、')
+    const byKey = allowed.find(c => routeKey(c) === raw)
+    const byName = byKey ? [] : allowed.filter(c => c.model === raw)
+    if (!byKey && byName.length > 1) throw new ToolInputError(`模型名 ${raw} 在授权清单里不止一个，请写成 provider/model：${byName.map(routeKey).join('、')}`)
+    const hit = byKey ?? byName[0]
+    if (!hit) throw new ToolInputError(`模型 ${raw} 不在授权清单里。可选：${list}`)
+    const route = { provider: hit.provider, model: hit.model }
+    await this.requireUsable(route, caller)
+    return route
+  }
+
+  /** 宿主支持 + 目录里现在有。用户在看板上选也走这里（用户选不受授权清单限制，但也得是能用的）。 */
+  private async requireUsable(route: AllowedRoute, probe: string): Promise<void> {
+    if (!await this.port.modelSupported(probe)) throw new ToolInputError('这个 DSH 版本不支持只给一个会话选模型而不改你的全局默认模型（DSH 0.2.1 没有这个接口）。请升级到 DSH 0.2.2 或更新的版本；没升级前成员都用 DSH 的默认模型。')
+    let catalog: CatalogModel[]
+    try { catalog = await this.port.catalogModels() } catch (e) { throw new ToolInputError(`读不到 DSH 的模型目录，没法确认 ${routeKey(route)} 能不能用：${String((e as Error)?.message ?? e)}`) }
+    if (!catalog.some(c => c.provider === route.provider && c.model === route.model)) throw new ToolInputError(`模型 ${routeKey(route)} 现在用不了（DSH 模型目录里没有：提供方被删了或 key 失效）。现在能用的：${catalog.map(routeKey).join('、') || '（一个都没有）'}`)
+  }
+
+  /** 记下指定的模型（会话没加载时花名册显示它）+ 事件 session/model（任务时间线、总管都看得到）。 */
+  private recordModel(id: string, to: AllowedRoute, by: string, from: AllowedRoute | undefined, via: 'spawn' | 'set' | 'panel') {
+    this.store.setMeta(`model:${id}`, JSON.stringify(to))
+    this.store.addEvent({ at: bjtIso(this.clock()), session: id, type: 'session/model', data: { by, via, to: routeKey(to), ...(from ? { from: routeKey(from) } : {}) } })
+  }
+
+  /** master_set_model：总管给已有成员换模型（授权清单内）。 */
+  async setModel(a: Record<string, unknown>, caller: string) {
+    const id = this.memberId(str(a, 'name', { required: true })!)
+    const route = await this.resolveModel(str(a, 'model', { required: true })!, caller)
+    return this.applyModel(id, route!, caller, 'set')
+  }
+
+  /** 看板「会话」页：用户给某个会话换模型（目录里能用的都行，不受授权清单限制）。 */
+  async setModelByUser(id: string, raw: string) {
+    const s = this.store.getSession(id)
+    if (!s) throw new ToolInputError(`花名册里没有 ${id}`)
+    const [provider, ...rest] = raw.split('/'); const model = rest.join('/')
+    if (!provider || !model) throw new ToolInputError(`模型要写成 provider/model：${raw}`)
+    const route = { provider, model }
+    await this.requireUsable(route, id)
+    const r = await this.applyModel(id, route, 'user', 'panel')
+    // 告诉总管（不叫醒）：以用户选的为准，别再改回去
+    if (id !== this.masterId) try { this.systemNotify({ key: `model:${id}:${this.clock()}`, to: this.masterId, mode: 'inject', label: '用户换模型',
+      text: `用户在看板把 ${id} 的模型换成了 ${routeKey(route)}${r.from ? `（原来是 ${routeKey(r.from)}）` : ''}。以用户选的为准：除非用户之后亲口让你换，别自己用 master_set_model 改回去。` }) } catch { /* 限频：花名册里照样看得到 */ }
+    return r
+  }
+
+  private async applyModel(id: string, route: AllowedRoute, by: string, via: 'set' | 'panel') {
+    const running = this.port.status(id) === 'running'
+    const { from } = await this.port.selectModel(id, route)
+    this.recordModel(id, route, by, from, via)
+    this.renderBoard()
+    return { id, model: route, ...(from ? { from } : {}), ...(running ? { note: '成员正在跑：下一步起就用新模型（这一轮剩下的步骤也会换），提示缓存会掉一次。' } : {}) }
+  }
+
+  private memberId(name: string): string {
+    const id = this.store.getSession(name) ? name : this.memberPrefix + name
+    if (!this.store.getSession(id)) throw new ToolInputError(`花名册里没有 ${name}（先用 master_spawn 建）`)
+    return id
   }
 
   async dispatch(a: Record<string, unknown>, caller: string) {
@@ -460,7 +564,26 @@ export class Core {
   sessions() {
     const tasks = this.store.listTasks()
     return this.store.listSessions().map(s => ({ id: s.id, role: s.role, title: s.title, cwd: s.cwd, status: s.status, live: this.port.status(s.id),
+      ...this.modelView(s.id),
       tasks: tasks.filter(t => t.owner === s.id && t.state !== '完成').map(t => ({ id: t.id, state: t.state, gate: t.gate })) }))
+  }
+
+  /**
+   * 花名册里的模型：会话加载着就显示宿主里的实际模型（用户在会话里手动换过也准）；
+   * 没加载显示最后一次指定的（标 modelLive: false）；都没有就不显示（= DSH 默认模型）。
+   */
+  modelView(id: string): { model?: string; modelLive?: boolean } {
+    const live = this.port.currentModel(id)
+    if (live) return { model: routeKey(live), modelLive: true }
+    const set = this.modelOf(id)
+    return set ? { model: routeKey(set), modelLive: false } : {}
+  }
+
+  /** 这个会话最后一次被指定的模型（master_spawn / master_set_model / 看板），没有就 undefined。 */
+  private modelOf(id: string): AllowedRoute | undefined {
+    const raw = this.store.getMeta(`model:${id}`)
+    if (!raw) return undefined
+    try { const v = JSON.parse(raw); return typeof v?.provider === 'string' && typeof v?.model === 'string' ? { provider: v.provider, model: v.model } : undefined } catch { return undefined }
   }
 
   async close(a: Record<string, unknown>, caller: string) {
@@ -712,7 +835,7 @@ export class Core {
       const r = this.enqueue({ key: `report:${task}:${state}:${hash(action + '\n' + (ask ?? '') + '\n' + body)}`, from: caller, to: this.masterId, task, mode: quiet ? 'inject' : 'followup',
         text: `${lateNote}${body ? `${line}\n${clipBody(body)}` : line}${!closed && cur.kind === 'light' && state === '完成' ? `\n\n【轻任务 ${task} 已按「完成」结案。你核对完产物后用 master_review 记一笔（通过 / 打回），看板时间线上才看得到验收】` : ''}`, summary: closed ? `迟到回报 ${line}` : line, label: closed ? '已结案任务的迟到回报' : '回报' })
       if (r.status === 'queued') {
-        if (!closed) this.store.updateTask(task, { state: taskState, gate }, at)
+        if (!closed) this.store.updateTask(task, { state: taskState, gate: this.taskGateFor(task, cur.gate, gate) }, at)
         this.store.addEvent({ at, task, session: caller, type: closed ? 'task/late-report' : 'task/report', data: { state, gate, line, body, ...(closed ? { taskState: cur.state } : {}) } })
       }
       return r
@@ -721,6 +844,26 @@ export class Core {
     if (result.status === 'queued') this.appendSpec(task, 'report', `${closed ? '- （迟到回报，不改状态）' + line.slice(0) : `- ${line}`}${body ? `\n${body.split('\n').map(l => '  ' + l).join('\n')}` : ''}`)
     this.renderBoard()
     return { line, taskState, ...(closed ? { late: true, note: `${task} 已结案（${cur.state}），这条回报已记录但不改状态` } : {}), ...result }
+  }
+
+  /**
+   * 回报里的闸门不能把任务拉回上一闸。
+   * 派活（master_dispatch）和验收（master_review）才推进闸门；成员回报只是「我停在哪个闸门」，
+   * 报旧闸门（补做上一闸、串台）不该把任务书的当前闸门退回去——退回去了看板会显示错的当前闸门，
+   * 下一次验收也会记到错的闸门上。
+   * 闸门编号按任务书里的定义顺序比；没定义闸门的任务（轻任务）按原样记。
+   */
+  private taskGateFor(task: string, current: string | null | undefined, reported: string | null | undefined): string | null | undefined {
+    if (!reported) return current ?? null
+    if (!current || current === reported) return reported
+    const defs = this.store.gatesFor(task)
+    if (!defs.length) return reported
+    const order = defs.map(d => d.gate)
+    const cur = order.indexOf(current)
+    const rep = order.indexOf(reported)
+    // 报的是已定义过的旧闸门 ⇒ 不动当前闸门；其余（当前闸门没定义 / 报的是新闸门）照记
+    if (cur >= 0 && rep >= 0 && rep < cur) return current
+    return reported
   }
 
   private requireTask(task: string): TaskRow {

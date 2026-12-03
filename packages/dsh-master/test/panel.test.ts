@@ -226,7 +226,7 @@ describe('面板 · 接口只挂 connection.fetch（钉子）', () => {
     expect(web).toEqual(['/dsh-master-debug'])
     expect(src).toMatch(/if \(config\.debugControl\) registerDebug\(/)
     const fetchRoutes = [...src.matchAll(/(?:getRoute\(|connection\.fetch\.register\(\{ path: )'([^']+)'/g)].map(m => m[1])
-    expect(fetchRoutes.sort()).toEqual(['/api/dsh-master/action', '/api/dsh-master/candidates', '/api/dsh-master/projects', '/api/dsh-master/refs', '/api/dsh-master/sessions', '/api/dsh-master/state', '/api/dsh-master/thread', '/api/dsh-master/turn', '/api/dsh-master/turns', '/api/dsh-master/whoami'])
+    expect(fetchRoutes.sort()).toEqual(['/api/dsh-master/action', '/api/dsh-master/candidates', '/api/dsh-master/models', '/api/dsh-master/projects', '/api/dsh-master/refs', '/api/dsh-master/sessions', '/api/dsh-master/state', '/api/dsh-master/thread', '/api/dsh-master/turn', '/api/dsh-master/turns', '/api/dsh-master/whoami'])
     expect(src).not.toMatch(/dsh-master\/upload/) // G4c 删掉的上传接口不再挂
   })
 })

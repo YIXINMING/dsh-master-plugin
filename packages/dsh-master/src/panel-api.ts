@@ -106,6 +106,8 @@ export type PanelAction =
   | { action: 'setmarks'; task: string; marks: ViewMarkSnapshot }
   /** G14 ⑩：任务叫法（'' = 恢复原标题） */
   | { action: 'alias'; task: string; alias: string }
+  /** G20：给会话换模型（provider/model，只改这个会话，不动全局默认） */
+  | { action: 'set-model'; session: string; model: string }
 
 const TASK_ID = /^(T\d{3,}|L\d{4}-\d+)$/
 const SESSION_ID = /^[A-Za-z0-9_.:-]{1,80}$/
@@ -173,6 +175,13 @@ export function validateAction(body: unknown): PanelAction | { error: string } {
       if (typeof b.alias !== 'string') return { error: 'alias 必须是字符串（空 = 恢复原标题）' }
       if (b.alias.length > 200) return { error: 'alias 太长' }
       return { action: 'alias', task: task!, alias: b.alias }
+    }
+    case 'set-model': {
+      const session = s('session', 80); if (isErr(session)) return session
+      if (!SESSION_ID.test(session!)) return { error: 'session 格式不对' }
+      const model = s('model', 200); if (isErr(model)) return model
+      if (!/^[^/\s]+\/\S+$/.test(model!)) return { error: 'model 要写成 provider/model' }
+      return { action: 'set-model', session: session!, model: model! }
     }
     default: return { error: `不支持的动作：${String(b.action)}` }
   }

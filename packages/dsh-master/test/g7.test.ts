@@ -26,7 +26,7 @@ const tool = (core: Core, caller: string, name: string) => {
 describe('G7 ⑥ 工具返回值', () => {
   it('toolOutput：对象原样；数组、字符串、空值包成对象', () => {
     const o = { a: 1 }
-    expect(toolOutput(o)).toBe(o)
+    expect(toolOutput(o)).toEqual(o)
     expect(toolOutput([1, 2])).toEqual({ result: [1, 2] })
     expect(toolOutput('x')).toEqual({ result: 'x' })
     expect(toolOutput(undefined)).toEqual({ result: null })

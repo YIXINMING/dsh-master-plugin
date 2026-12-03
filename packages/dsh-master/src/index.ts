@@ -60,10 +60,13 @@ export interface Config {
   projectMasterPreset?: string
   /** G6-4：项目成员的权限预设（默认 workspace-write：只写项目根，往外写弹等你批）。 */
   projectMemberPreset?: string
+  /** 所有新建会话用的模型（旧配置）。0.2.5 起只改那个会话，不再顺带改你的全局默认模型（DSH 0.2.1 上照旧会改）。 */
   sessionModel?: { provider: string; model: string }
+  /** G20：总管能给成员挑的模型。写了就只用它；不写就用 DSH「设置 → 子智能体 → 模型选择」里勾的。note 给总管看（比如「贵，只给验收用」）。 */
+  memberModels?: { allowed?: Array<{ provider: string; model: string; note?: string }> }
   rate?: { perMinute?: number; maxBytes?: number; maxAttempts?: number; backoffMs?: number }
   /** 巡检间隔（默认 10 分钟）、停滞阈值（默认 2 小时）、单轮过长阈值（默认 1 小时）。 */
-  patrol?: { intervalMs?: number; stallMs?: number; longRunMs?: number; firstBackupMs?: number; waitMs?: number; rescanMs?: number; heavyStuckMs?: number }
+  patrol?: { intervalMs?: number; stallMs?: number; longRunMs?: number; firstBackupMs?: number; waitMs?: number; rescanMs?: number; heavyStuckMs?: number; reviewStallMs?: number }
   /** G14 ⑤：重活排第一的够不着时先跑后面够得着的（默认开） */
   heavySkipAhead?: boolean
   /** ctx.schedule 绑总管的保底巡检间隔（秒，默认 6 小时；0 关闭）。 */
@@ -121,7 +124,7 @@ export function apply(ctx: any, config: Config = {}): void {
   const stateDir = path.resolve(config.stateDir ?? path.join(home, 'dsh-master'))
   const release = acquireStateLock(stateDir)
   ctx.effect(() => release)
-  const ports = new DshPorts(ctx, { sessionModel: config.sessionModel, permissionPreset: config.permissionPreset ?? 'danger-full-access' }, config.faultFile)
+  const ports = new DshPorts(ctx, { sessionModel: config.sessionModel, permissionPreset: config.permissionPreset ?? 'danger-full-access', memberModels: config.memberModels?.allowed }, config.faultFile)
   const r = config.rate ?? {}
   const deliveryOpts = {
     ...(r.perMinute ? { ratePerMinute: r.perMinute } : {}), ...(r.maxBytes ? { maxBytes: r.maxBytes } : {}),
@@ -200,7 +203,7 @@ export function apply(ctx: any, config: Config = {}): void {
     u.attrib = new Attribution(store, u.core, systemClock)
     // 等你点：旧单元报不在任何项目里的会话（和以前一样），项目单元只报自己的
     const mine = () => waiting.list().filter(w => { const o = unitOf(w.session); return project ? o === u : (!o || o === u) })
-    u.patrol = new Patrol(store, u.core, mem, systemClock, { stallMs: pc.stallMs ?? 2 * 3600_000, longRunMs: pc.longRunMs ?? 3600_000, backupDir, waiting: mine, waitMs: pc.waitMs,
+    u.patrol = new Patrol(store, u.core, mem, systemClock, { stallMs: pc.stallMs ?? 2 * 3600_000, longRunMs: pc.longRunMs ?? 3600_000, backupDir, waiting: mine, waitMs: pc.waitMs, reviewStallMs: pc.reviewStallMs ?? 45 * 60_000,
       heavy: () => ({ jobs: heavy.jobs(), free: heavy.memory().free_gb }), heavyStuckMs: pc.heavyStuckMs })
     u.panel = new PanelService(store, u.core, u.attrib, ports, systemClock)
     store.addEvent({ at: bjtIso(systemClock()), type: 'plugin/start', data: { pid: process.pid, stateDir, unit: key, pending: store.deliveriesByState('pending').length } })
@@ -706,6 +709,8 @@ ${list}
   })
   getRoute('/api/dsh-master/thread', async q => (await unitFor(q)).panel.thread(q.get('task') || null))
   getRoute('/api/dsh-master/sessions', async q => (await unitFor(q)).panel.sessionsView())
+  // G20：看板「会话」页模型下拉（宿主目录里现在能用的 + 哪些在授权清单里 + 宿主支不支持单独换）
+  getRoute('/api/dsh-master/models', async q => (await unitFor(q)).panel.modelsView())
   getRoute('/api/dsh-master/projects', () => ({ projects: projectList(), legacyMaster: legacyMode === 'off' ? null : legacy.core.masterId }))
   // 会话标题栏按钮 / 左侧入口用：这个会话是谁、归哪个总管
   getRoute('/api/dsh-master/whoami', async q => { const sid = q.get('session') ?? ''; const u = await unitForSession(sid); return { role: u.core.roleOf(sid) ?? null, master: u.core.masterId, project: u.project?.id ?? null } })
@@ -762,6 +767,14 @@ function registerDebug(ctx: any, d: { units: Map<string, Unit>; legacy: Unit; un
       if (p === '/waiting') return json(res, 200, waiting.list())
       if (p === '/waiting-rescan') { for (const w of waiting.list()) if (w.backfilled) waiting.end(w.key); return json(res, 200, { result: await rescanWaiting(), waiting: waiting.list() }) }
       if (p === '/waiting-forget') { for (const w of waiting.list()) waiting.end(w.key); return json(res, 200, { ok: true }) } // 模拟插件刚启动、记录器是空的
+      if (p === '/model') { // G20：宿主里某个会话实际的模型、全局默认模型、宿主支不支持单独选（只读）
+        const sid = url.searchParams.get('sessionId') ?? ''
+        const pick = (v: any) => v && typeof v.provider === 'string' && typeof v.model === 'string' ? { provider: v.provider, model: v.model } : null
+        let current = null
+        if (sid) { const r = await (ctx as any).sessionController.resolveAgent(sid); if (!('error' in r)) { try { current = pick(r.agent.model?.current?.()) } catch { /* 0.2.1 */ } } }
+        let def = null; try { def = pick(await ctx.get?.('agentDefaultModel')?.currentSelection?.()) } catch { /* 拿不到 */ }
+        return json(res, 200, { supported: await ports.modelSupported(sid || 'master'), current, default: def })
+      }
       if (p === '/host-sessions') return json(res, 200, await (ctx as any).sessionController.list({}, AbortSignal.timeout(10_000)))
       if (p === '/status') return json(res, 200, { [core.masterId]: ports.status(core.masterId), ...Object.fromEntries(store.listSessions().map(s => [s.id, ports.status(s.id)])) })
       if (p === '/history') {

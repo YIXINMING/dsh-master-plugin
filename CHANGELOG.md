@@ -2,6 +2,69 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.5
+
+The idea and the first implementation of the per-member model, and the three fixes below, came from
+[YIXINMING](https://github.com/YIXINMING) in [PR #2](https://github.com/ZhuFrank/dsh-master-plugin/pull/2). Thank you!
+We reviewed it on real DSH hosts and finished it in the same pull request (see "Review follow-ups").
+
+### Added
+- **The master picks a model per member.** `master_spawn` takes an optional `model` (`provider/model`, or a model name
+  that appears only once in the list), and the new `master_models` tool lists what the master may choose from:
+  1. the plugin setting `memberModels.allowed` (`[{ provider, model, note? }]`, the note is for the master, e.g.
+     "expensive, reviews only"), if you set it;
+  2. otherwise the models you ticked under DSH **Settings → Subagent → model selection**.
+  With neither, the master cannot pick and every member uses DSH's default model. The master is told to stay on the
+  default unless the work clearly needs another model. A model outside the list is refused and the allowed ones are named.
+  **Without `model` a member uses DSH's default model** (not the master's current model).
+- **`master_set_model`** changes the model of an existing member (same list). If the member is running, the next step
+  already uses the new model and the prompt cache is lost once; the tool says so.
+- **Board → Sessions shows each session's model and lets you change it.** The line shows the model the session really
+  uses (read from DSH, so a change made inside the session shows up too). The drop-down lists every model DSH can use
+  right now, the master's list first. Your choice is not limited to the master's list, and the master is told to keep it.
+- `master_sessions` shows each member's actual model; every change is recorded as a `session/model` event (who, from, to).
+
+Every selection uses `agent.model.select()` and changes **only that session**. `sessionController.selectModel()` (what
+the model picker in DSH uses) is avoided on purpose: it also saves the choice as your **global** default model.
+
+### Changed
+- **`sessionModel` no longer changes your global default model** (DSH 0.2.2 and later). Up to 0.2.4 the plugin applied
+  it with `selectModel`, so configuring `sessionModel` replaced your default model at start-up. On DSH 0.2.1, which has
+  no per-session selection, it still does (see Known issues in the README).
+- **The state-folder guard no longer refuses commands because of an unrelated folder of the same name.** With a
+  variable in the command (`$port=3090; Invoke-RestMethod "http://127.0.0.1:$port/api/dsh-master/sessions"`), the
+  `/api/dsh-master` route was treated as the state folder. The guard now only matches the parent folder name together
+  with the target name, or a path assembled at run time. Writing into the state folder, and paths built from variables,
+  are still refused.
+
+### Fixed
+- **A member's report no longer moves a task's gate backwards.** A member that reported an *older* gate (finishing the
+  previous one, or naming the wrong one) moved the task back to it, so the board showed the wrong current gate and the
+  next `master_review` was recorded against it. A report can still move the gate forward; the gate it names is still
+  recorded in the event.
+- **Patrol reports a task that has waited too long for a review.** A member that reported "ready" and then waited was
+  never seen as stalled (one task collected 39 "ready" reports and 0 reviews). Patrol now reports a task that has been
+  waiting for a review for `patrol.reviewStallMs` (default 45 minutes; `0` turns it off). It stays quiet while the task
+  has an open "needs you" question, since the master is then waiting for you, not forgetting.
+
+### Review follow-ups (on top of PR #2)
+- `master_models` failed on every DSH version (0.2.1-rc.5, 0.2.2-rc.4, 0.2.2-rc.5) with `INVALID_TOOL_OUTPUT: value is
+  not lossless JSON`: a model without a description produced an `undefined` field. Tool output now drops `undefined`
+  fields for every tool.
+- On DSH 0.2.1 (no `agent.model`), `master_spawn` with `model` threw after the session was created, left the chosen
+  model in the roster while the member ran on the default one, and skipped the member's permission preset. Now the
+  request is refused **before** anything is created, with a hint to upgrade to DSH 0.2.2; the permission preset is
+  applied before the model.
+- A model is checked against DSH's model catalog before it is selected, so a removed provider is refused at once
+  instead of failing on the member's next request.
+- The list is read from the `subagentModelSelection` service, falling back to the settings table.
+- Tests: unit tests for the host adapter and the board; a real-host end-to-end test (`e2e/g19-model.e2e.test.ts`) on
+  DSH 0.2.1-rc.5, 0.2.2-rc.4 and 0.2.2-rc.5 that checks the model DSH really uses and that the global default stays.
+
+### Unchanged
+- No database migration.
+- A member's own subagents still choose their models through DSH's subagent setting, not this plugin.
+
 ## 0.2.4
 
 ### Security
@@ -26,6 +89,54 @@ Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https
 # 更新记录
 
 更早的版本（0.1.0 – 0.2.3）：见各个 [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases) 的说明。
+
+## 0.2.5
+
+「给每个成员挑模型」的思路和第一版实现，以及下面三处修复，来自 [YIXINMING](https://github.com/YIXINMING) 的
+[PR #2](https://github.com/ZhuFrank/dsh-master-plugin/pull/2)，谢谢！我们在真的 DSH 上审查后，在同一个 PR 里补齐了（见「审查后补的」）。
+
+### 新增
+- **总管给每个成员挑模型。** `master_spawn` 多一个可选参数 `model`（`provider/model`，或在清单里只出现一次的模型名）；
+  新工具 `master_models` 列出总管能挑的模型：
+  1. 插件配置 `memberModels.allowed`（`[{ provider, model, note? }]`，note 写给总管看，比如「贵，只给验收用」），写了就用它；
+  2. 没写就用 DSH **设置 → 子智能体 → 模型选择** 里勾的那些。
+  两样都没有，总管就不能挑，成员都用 DSH 的默认模型。守则里写了：默认就用默认模型，活明显需要时才挑别的。
+  挑清单外的会被拒并列出可选的。**不写 `model` 就用 DSH 的默认模型**（不是总管当前的模型）。
+- **`master_set_model`** 给已有成员换模型（同一份清单）。成员正在跑时，下一步就用新模型，提示缓存会掉一次，工具结果里会说明。
+- **看板「会话」页显示每个会话的模型，可以直接换。** 显示的是 DSH 里这个会话实际在用的模型（在会话里手动换过也准）。
+  下拉列出 DSH 现在能用的全部模型，总管清单里的排前面。你选的不受总管清单限制，总管也会被告知以你选的为准。
+- `master_sessions` 显示每个成员实际在用的模型；每次换模型记一条 `session/model` 事件（谁换的、从哪个换到哪个）。
+
+选模型一律用 `agent.model.select()`，**只改那一个会话**。故意不用 `sessionController.selectModel()`（DSH 界面上的模型下拉用的就是它）：
+它还会把这次选择存成你的**全局默认模型**。
+
+### 改动
+- **`sessionModel` 不再改你的全局默认模型**（DSH 0.2.2 起）。0.2.4 及以前插件用 `selectModel` 设它，配了 `sessionModel`
+  的话，插件一启动你的默认模型就被换掉了。DSH 0.2.1 没有单独给会话选模型的接口，那里照旧会改（README 已知问题里写了）。
+- **守卫不再因为「同名的别的目录」拦命令。** 命令里有变量时（`$port=3090; Invoke-RestMethod "http://127.0.0.1:$port/api/dsh-master/sessions"`），
+  `/api/dsh-master` 这个接口路径会被当成状态目录拦下。现在只认「上级目录名 + 目标名」这一对，或者运行时拼出来的路径。
+  往状态目录里写、用变量拼出来的路径，照旧拦。
+
+### 修好
+- **成员回报不会再把任务的闸门拉回去。** 成员回报旧闸门（补做上一闸、报错了）时任务会退回那一闸：看板显示的当前闸门是错的，
+  下一次 `master_review` 也会记到错的闸门上。回报仍然可以把闸门往后推；回报里写的闸门照样记进事件。
+- **巡检会报「任务等验收太久」。** 成员报完「就绪」就等着，以前不算停滞（实测一件任务收了 39 次「就绪」、0 次验收）。
+  现在任务等验收超过 `patrol.reviewStallMs`（默认 45 分钟，`0` 关掉）就报出来；任务挂着没答的「等你定」时不报，
+  那时总管是在等你拍板，不是忘了验收。
+
+### 审查后补的（在 PR #2 基础上）
+- `master_models` 在每个 DSH 版本上都报错（0.2.1-rc.5、0.2.2-rc.4、0.2.2-rc.5：`INVALID_TOOL_OUTPUT: value is not lossless JSON`）：
+  模型没写描述时会带出 `undefined` 字段。现在所有工具的输出都会去掉 `undefined` 字段。
+- DSH 0.2.1（没有 `agent.model`）上带 `model` 建成员：会话建好之后才报错，花名册里记着指定的模型、成员实际跑的是默认模型，
+  而且成员的权限预设没设上。现在在建任何东西**之前**就拒绝，提示升级到 DSH 0.2.2；权限预设先于模型设置。
+- 选模型之前先核 DSH 的模型目录：提供方删了的模型当场拒绝，不会等成员下一次请求才报错。
+- 授权清单优先读 `subagentModelSelection` 服务，读不到再读设置表。
+- 测试：宿主适配层和看板的单测；真宿主端到端测试 `e2e/g19-model.e2e.test.ts` 在 DSH 0.2.1-rc.5、0.2.2-rc.4、0.2.2-rc.5 上核
+  DSH 里实际用的模型、全局默认模型不变。
+
+### 没变的
+- 不用迁移数据库。
+- 成员自己开的子代理仍然按 DSH 的子智能体设置选模型，不归这个插件管。
 
 ## 0.2.4
 

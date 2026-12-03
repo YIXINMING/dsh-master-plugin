@@ -15,7 +15,9 @@ export type MockFailure = 'refuse' | 'error' | null
 export interface MockLlm { port: number; baseURL: string; logFile: string; requests(): MockRequest[]; close(): Promise<void>
   /** 模拟模型接口断网：refuse = 连接直接断开；error = HTTP 500；null = 恢复。失败的请求记在 failures() 里，不进 requests()。 */
   fail(mode: MockFailure): void; failures(): number }
-export interface MockRequest { at: string; n: number; plan: Plan; messages: Array<{ role: string; text: string; parts?: string[] }>; tools: string[] }
+export interface MockRequest { at: string; n: number; plan: Plan; messages: Array<{ role: string; text: string; parts?: string[] }>; tools: string[]
+  /** G20：这次请求实际带的模型名（宿主按会话选的模型发） */
+  model?: string }
 type Plan = { text: string } | { tool: { name: string; args: string } }
 
 const NOISE = /^(Current runtime context|<system-reminder>|Time sampled)/
@@ -56,7 +58,7 @@ export async function startMockLlm(opts: { logFile: string; slowMs?: number }): 
       const id = ++n
       const messages = body.messages ?? []
       const plan = planFor(messages)
-      const rec: MockRequest = { at: new Date().toISOString(), n: id, plan, messages: messages.map((m: any) => ({ role: m.role, text: textOf(m), ...(Array.isArray(m.content) ? { parts: m.content.map((c: any) => c?.type ?? '?') } : {}) })), tools: (body.tools ?? []).map((t: any) => t?.function?.name) }
+      const rec: MockRequest = { at: new Date().toISOString(), n: id, plan, messages: messages.map((m: any) => ({ role: m.role, text: textOf(m), ...(Array.isArray(m.content) ? { parts: m.content.map((c: any) => c?.type ?? '?') } : {}) })), tools: (body.tools ?? []).map((t: any) => t?.function?.name), ...(typeof body.model === 'string' ? { model: body.model } : {}) }
       fs.appendFileSync(opts.logFile, JSON.stringify(rec) + '\n')
       if ('text' in plan && /SLOW/.test(plan.text)) await new Promise(r => setTimeout(r, opts.slowMs ?? 6000))
       const base = { id: `mock-${id}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model ?? 'mock-1' }

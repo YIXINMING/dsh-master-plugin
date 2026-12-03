@@ -141,6 +141,7 @@ describe('G14 审稿 SHOULD 9：逐种 key 核「只有项消失」不叫醒', (
     'stalled': 'stalled:alpha.x:T001', 'long-run': 'long-run:alpha.x:1794620000000', 'waiting': 'waiting:alpha.x:1794620000000',
     'direct-closed': 'direct-closed:alpha.x:m1', 'direct-changed': 'direct-changed:alpha.x:m1', 'direct-keyword': 'direct-keyword:alpha.x:m1', 'direct-noreply': 'direct-noreply:alpha.x:m1',
     'delivery-error': 'delivery-error:send:master:alpha.x:abc', 'ask': 'ask:3', 'late-report': 'late-report:42', 'heavy-stuck': 'heavy-stuck:7',
+    'await-review': 'await-review:T001:G1',
     'link': 'link:T001|T002:tts,配音', 'mem': 'mem:devlog 指向的文件不存在', 'drift': 'drift:tasks/T001.md:abc123', 'drift-absorbed': 'drift-absorbed:9',
   }
   it('样例覆盖了 patrol.ts 里全部的 key 种类', () => {

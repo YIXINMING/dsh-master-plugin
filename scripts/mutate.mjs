@@ -44,6 +44,8 @@ const g18 = t => unit(['packages/dsh-master/test/g18.test.ts', '-t', t])
 const g16snap = unit(['packages/dsh-master/test/g16-bash-snapshot.test.ts'])
 const GP = p => path.join(ROOT, 'packages/dsh-master/src', p)
 const e2eOne = f => ['npx', 'vitest', 'run', '--config', 'vitest.e2e.config.ts', `e2e/${f}.e2e.test.ts`]
+// G20：按测试文件 + 名字过滤
+const g20u = f => t => unit([`packages/dsh-master/test/${f}.test.ts`, '-t', t])
 const TK = p => path.join(ROOT, 'packages/testkit/src', p)
 const e2e5r = ['npx', 'vitest', 'run', '--config', 'vitest.e2e.config.ts', 'e2e/g5-robust.e2e.test.ts', '-t', '恢复脚本']
 const panel = t => unit(['packages/dsh-master/test/panel.test.ts', '-t', t])
@@ -1087,6 +1089,51 @@ const MUTATIONS = [
     find: "        if (recursive && inDirRange(r)) return true // ④ 递归读凭据所在目录", replace: "        // 变异：不管递归读", cmd: g18('各种读写法都拦') },
   { id: 'g18-wire', what: '（G18）插件没把凭据名单传给守卫（单测绿、只有走宿主的 e2e 能抓）', file: GP('index.ts'),
     find: "allowPaths: allowPaths(), env, noGit, secretPaths, credentialPaths })", replace: "allowPaths: allowPaths(), env, noGit, secretPaths })", cmd: e2eOne('g7-polish'), build: true },
+  // ---- G20 成员模型（PR #2 + 审查补齐）。标 e2e 的要在 DSH 0.2.2 的 PATH 下跑（0.2.1 走的是拒绝分支）----
+  { id: 'g20-no-select', what: '（G20）宿主适配层不调 agent.model.select（单测全绿，只有真宿主 e2e 能抓）', file: GP('dsh-port.ts'),
+    find: "    agent.model.select({ provider: route.provider, model: route.model })\n", replace: "", cmd: e2eOne('g19-model'), build: true },
+  { id: 'g20-ctrl-select', what: '（G20）改回 sessionController.selectModel（会顺带改全局默认，e2e 核默认值）', file: GP('dsh-port.ts'),
+    find: "    agent.model.select({ provider: route.provider, model: route.model })\n", replace: "    await this.ctx.sessionController.selectModel({ sessionId: agent.id, provider: route.provider, model: route.model })\n", cmd: e2eOne('g19-model'), build: true },
+  { id: 'g20-undefined', what: '（G20）工具输出不去 undefined（PR #2 的 master_models 在真宿主上 INVALID_TOOL_OUTPUT）', file: GP('tool-output.ts'),
+    find: "  return JSON.parse(JSON.stringify(o)) as Record<string, unknown>", replace: "  return o", cmd: g20u('model-choice')('undefined') },
+  // 两层都防 undefined（toolOutput 统一去 + 适配层只放有值字段）：单撤一层 e2e 仍绿是预期，两层一起撤 e2e 才红（〔P98〕）
+  { id: 'g20-port-undefined', what: '（G20）适配层把没有的 note 写成 undefined', file: GP('dsh-port.ts'),
+    find: "        ...(typeof r.note === 'string' && r.note ? { note: r.note } : {}),", replace: "        note: r.note,", cmd: g20u('dsh-port-model')('授权清单') },
+  { id: 'g20-undefined-e2e', what: '（G20）两层都撤（toolOutput 不去 + 适配层带 undefined）⇒ 真宿主 INVALID_TOOL_OUTPUT', edits: [
+    { file: GP('tool-output.ts'), find: "  return JSON.parse(JSON.stringify(o)) as Record<string, unknown>", replace: "  return o" },
+    { file: GP('dsh-port.ts'), find: "        ...(typeof r.note === 'string' && r.note ? { note: r.note } : {}),", replace: "        note: r.note," }], cmd: e2eOne('g19-model'), build: true },
+  { id: 'g20-undefined-one-e2e', what: '（G20）只撤 toolOutput 一层：e2e 仍绿（适配层兜着），符合预期', file: GP('tool-output.ts'),
+    find: "  return JSON.parse(JSON.stringify(o)) as Record<string, unknown>", replace: "  return o", cmd: e2eOne('g19-model'), build: true, expectGreen: true },
+  { id: 'g20-no-catalog', what: '（G20）选模型前不核宿主目录', file: GP('core.ts'),
+    find: "    if (!catalog.some(c => c.provider === route.provider && c.model === route.model)) throw", replace: "    if (false) throw", cmd: g20u('model-choice')('现在没有') },
+  { id: 'g20-no-support-check', what: '（G20）不核宿主支不支持（0.2.1 上建出半成品）', file: GP('core.ts'),
+    find: "    if (!await this.port.modelSupported(probe)) throw", replace: "    if (false) throw", cmd: g20u('model-choice')('0.2.1') },
+  { id: 'g20-late-resolve', what: '（G20）建会话之后才解析 / 校验模型（PR #2 的顺序）', edits: [
+    { file: GP('core.ts'), find: "    // 先解析、核宿主支持、核目录，全过了才建会话（0.2.1 上不留半成品，G19-2 必改 2）\n    const model = await this.resolveModel(str(a, 'model'), caller)", replace: "    let model: AllowedRoute | undefined" },
+    { file: GP('core.ts'), find: "    const before = model ? this.port.currentModel(id) : undefined\n", replace: "    model = await this.resolveModel(str(a, 'model'), caller)\n    const before = model ? this.port.currentModel(id) : undefined\n" }], cmd: g20u('model-choice')('建会话之前') },
+  { id: 'g20-follow-master', what: '（G20）说明改回「不写就跟随总管」', file: GP('core.ts'),
+    find: "不写就用 DSH 的默认模型（不是总管当前的模型）。", replace: "不写就跟随总管。", cmd: g20u('model-choice')('跟随总管') },
+  { id: 'g20-recorded-only', what: '（G20）花名册只显示记下的模型、不读宿主实际值', file: GP('core.ts'),
+    find: "    const live = this.port.currentModel(id)", replace: "    const live = undefined as AllowedRoute | undefined", cmd: g20u('model-choice')('实际模型') },
+  { id: 'g20-preset-after', what: '（G20）先选模型再设权限预设（PR #2 的顺序，0.2.1 上成员没了预设）', edits: [
+    { file: GP('dsh-port.ts'), find: "      this.ctx.permissionPresets?.set(r.agent.session, input.preset ?? this.opts.permissionPreset)\n      // 插件配置的 sessionModel", replace: "      // 插件配置的 sessionModel" },
+    { file: GP('dsh-port.ts'), find: "    if (input.model) await this.selectOn(r.agent, input.model)\n  }", replace: "    if (input.model) await this.selectOn(r.agent, input.model)\n    this.ctx.permissionPresets?.set(r.agent.session, input.preset ?? this.opts.permissionPreset)\n  }" }], cmd: g20u('dsh-port-model')('先设权限预设') },
+  { id: 'g20-sessionmodel-ctrl', what: '（G20）sessionModel 照 0.2.4 用 selectModel（改全局默认）', file: GP('dsh-port.ts'),
+    find: "        if (typeof r.agent.model?.select === 'function') { r.agent.model.select({ ...this.opts.sessionModel }); await this.ctx.sessionPersistence?.flush?.() }", replace: "        if (false) {}", cmd: g20u('dsh-port-model')('sessionModel') },
+  { id: 'g20-sessionmodel-e2e', what: '（G20）同上，真宿主 e2e 核默认值', file: GP('dsh-port.ts'),
+    find: "        if (typeof r.agent.model?.select === 'function') { r.agent.model.select({ ...this.opts.sessionModel }); await this.ctx.sessionPersistence?.flush?.() }", replace: "        if (false) {}", cmd: e2eOne('g19-model'), build: true },
+  { id: 'g20-no-config-list', what: '（G20）不读插件配置 memberModels，只看宿主设置', file: GP('dsh-port.ts'),
+    find: "    const cfg = validRoutes(this.opts.memberModels)", replace: "    const cfg: AllowedRoute[] = []", cmd: g20u('dsh-port-model')('memberModels') },
+  { id: 'g20-ui-wire', what: '（G20）看板下拉换了不发请求（只有 e2e 点界面能抓）', file: GP('client/index.ts'),
+    find: "    if (!to || to === cur) return\n", replace: "    return\n", cmd: e2eOne('g19-model'), build: true },
+  { id: 'g20-patrol-ask', what: '（G20）巡检在任务挂着等你定时也报「等验收太久」', file: GP('patrol.ts'),
+    find: "      if (this.store.openAsks().some(q => q.task === t.id)) continue", replace: "", cmd: g20u('runtime-fixes')('等你定') },
+  { id: 'pr2-gate-back', what: '（PR #2 ②）回报的旧闸门照旧把任务拉回去', file: GP('core.ts'),
+    find: "gate: this.taskGateFor(task, cur.gate, gate) }", replace: "gate }", cmd: g20u('runtime-fixes')('旧闸门') },
+  { id: 'pr2-review-stall', what: '（PR #2 ③）巡检不报「就绪等验收太久」', file: GP('patrol.ts'),
+    find: "    if (reviewStall > 0) for", replace: "    if (false) for", cmd: g20u('runtime-fixes')('超过阈值') },
+  { id: 'pr2-guard-segs', what: '（PR #2 ④）守卫段名规则退回「任何同名段都算」（带 $ 的接口地址被误拦）', file: GP('guard-pwsh.ts'),
+    find: "        const isTarget = prev === undefined || prev === '' || codeish || prev === parentBase || prev.startsWith('$')", replace: "        const isTarget = true", cmd: g20u('runtime-fixes')('port') },
 ]
 
 const args = process.argv.slice(2)

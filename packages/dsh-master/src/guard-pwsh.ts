@@ -453,17 +453,43 @@ export function pwshTouches(expanded: string, toks: Tok[], dirs: string[], o: To
   }
   if (o.nameRules !== false) {
     const segsOf = (v: string) => v.split(/[\\/]+/).map(s => s.toLowerCase().replace(/[. ]+$/, ''))
+    const allowStrs = allow.map(a => lowerSlash(a.replace(/[\\/]+$/, '')))
     for (const d of dirs) {
-      const base = P.basename(d.replace(/[\\/]+$/, '')).toLowerCase()
-      const parent = lowerSlash(P.dirname(d.replace(/[\\/]+$/, '')))
+      const clean = d.replace(/[\\/]+$/, '')
+      const base = P.basename(clean).toLowerCase()
+      const parentBase = P.basename(P.dirname(clean)).toLowerCase()
+      const parent = lowerSlash(P.dirname(clean))
       // .dsh-master 这种带点的名字够特别，出现就算；dsh-master 太常见：要命令里同时出现上级目录或没展开的变量
       if (!base.startsWith('.') && !probe.includes(parent) && !expanded.includes('$')) continue
       for (const tk of toks) {
         if (tk.t !== 'word' && tk.t !== 'str') continue
-        if (!segsOf(tk.v).includes(base)) continue
+        // 放行目录（产物目录）里的路径片段先抹掉，和上面 probe 的放行处理一样：
+        // 只抹掉放行的那一段，同一个词里别的受保护路径照样要判。
+        let low = lowerSlash(tk.v)
+        for (const a of allowStrs) {
+          for (let at = low.indexOf(a); at >= 0; at = low.indexOf(a, at + 1)) {
+            if (BOUNDARY.test(low.slice(at + a.length))) low = low.slice(0, at) + ' __allowed__' + low.slice(at + a.length)
+          }
+        }
+        const segs = segsOf(low)
+        const at = segs.indexOf(base)
+        if (at < 0) continue
+        // 只认「目标名自己」或「父目录名 + 目标名」这一对。别处同名的目录不是状态目录：
+        // node_modules\dsh-master（插件自己）、/api/dsh-master（接口路由）、packages\dsh-master（源码树）。
+        // 目标名前面是没展开的变量 ⇒ 路径是拼出来的，照旧算命中。
+        const prev = at > 0 ? segs[at - 1]! : undefined
+        // 前一段是代码而不是路径（'const x=require(\'.' 这类）⇒ 当成相对路径看，照旧算命中。
+        const codeish = prev !== undefined && prev !== '' && /[(){}<>'"=,;]/.test(prev)
+        const isTarget = prev === undefined || prev === '' || codeish || prev === parentBase || prev.startsWith('$')
+        if (!isTarget) continue
         const t = normPathToken(tk.v, P)
         if (t && bases.some(b => allowed(P.resolve(b, t)))) continue
-        return `${d}（拼出来的路径里有 ${base}）`
+        // 词里有没展开的变量（$var）⇒ 解析不出来，但变量那段前面的路径仍要判：
+        // 把变量当占位符再解析一次，看是不是落在放行目录里（成员写产物目录是允许的）。
+        if (t === undefined) {
+          const t2 = normPathToken(tk.v.replace(/\$[A-Za-z_][\w:]*/g, '_'), P)
+          if (t2 && bases.some(b => allowed(P.resolve(b, t2)))) continue
+        }        return `${d}（拼出来的路径里有 ${base}）`
       }
     }
   }
