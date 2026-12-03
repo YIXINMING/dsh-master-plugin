@@ -2,6 +2,20 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.11
+
+### Changed
+- Group headers now really stick to the top of the list (0.2.10 shipped the claim without the `position: sticky`).
+- Row actions are fully hidden (`opacity: 0`) until the row is hovered, focused or the device has no hover — touch and
+  keyboard keep them visible.
+- The unenrolled list renders one line per session: id and status share the row and each truncates on its own; the box
+  is 150 px tall and scrolls.
+
+### Docs
+- `docs/开发-热更.md`: a rebuilt `lib/client.js` reaches the open page by itself — the host stats plugin files every
+  500 ms and hot-swaps the module over SSE. Do **not** press `Ctrl+R`: the desktop shell replays the boot snapshot and
+  drops back to the bundle that existed when the app started.
+
 ## 0.2.10
 
 ### Changed

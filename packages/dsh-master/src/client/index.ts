@@ -302,7 +302,7 @@ const CSS = `
 .dshm-btn.primary{border-color:color-mix(in srgb,#3b82f6 45%,transparent);color:var(--dshm-run)}
 .dshm-touch .dshm-btn{min-height:36px}
 .dshm-body{flex:1;min-height:0;overflow:auto}
-.dshm-grp{font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--dshm-mute);padding:14px 14px 6px}
+.dshm-grp{position:sticky;top:0;z-index:2;font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--dshm-mute);padding:12px 14px 6px;background:color-mix(in srgb,var(--dsw-alias-bg-l1,#fff) 94%,transparent);backdrop-filter:blur(6px)}
 .dshm-rowwrap{border-bottom:1px solid var(--dshm-line);display:flex;align-items:stretch;flex-wrap:wrap}
 .dshm-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 8px;padding:9px 14px 9px 11px;border-left:3px solid transparent;cursor:pointer;width:100%;text-align:left;background:transparent;border-top:0;border-right:0;border-bottom:0;color:inherit;font:inherit;transition:background .12s ease}
 .dshm-row:hover{background:var(--dshm-hover)}
@@ -312,8 +312,10 @@ const CSS = `
 .dshm-row[data-tone=bad]{border-left-color:var(--dshm-bad)}
 .dshm-row[data-tone=ok]{border-left-color:color-mix(in srgb,var(--dshm-ok) 40%,transparent)}
 .dshm-row[data-tone=ok] .dshm-rt{color:var(--dshm-mute);font-weight:500}
-.dshm-rowact{border:0;background:none;color:var(--dshm-mute);cursor:pointer;padding:0 6px;font-size:11.5px;white-space:nowrap;opacity:.55}
-.dshm-rowwrap:hover .dshm-rowact,.dshm-rowact:focus-visible{opacity:1}
+.dshm-rowact{border:0;background:none;color:var(--dshm-mute);cursor:pointer;padding:0 6px;font-size:11.5px;white-space:nowrap;opacity:0}
+.dshm-rowwrap:hover .dshm-rowact,.dshm-rowact:focus-visible,.dshm-rowwrap:focus-within .dshm-rowact{opacity:1}
+.dshm-touch .dshm-rowact{opacity:1}
+@media (hover:none){.dshm-rowact{opacity:1}}
 .dshm-rowact:hover{color:inherit}
 .dshm-rowwrap>.dshm-row{flex:1;min-width:0}
 .dshm-focus{border:0;background:none;color:var(--dshm-mute);cursor:pointer;padding:0 10px;font-size:15px;opacity:.55}
@@ -369,11 +371,11 @@ button.dshm-gate.dshm-ref{text-decoration:none;font-size:11px;padding:1px 5px;ma
 .dshm-card-h{margin-bottom:2px}
 .dshm-hbtn{font:inherit;font-size:12px;padding:1px 8px;min-height:24px;border:1px solid var(--dshm-line);border-radius:6px;background:transparent;color:inherit;cursor:pointer;white-space:nowrap}
 /* 未入编：次要信息，压成一行行小字，整块限高可滚 */
-.dshm [data-testid=dshm-unenrolled]{max-height:180px;overflow:auto;border-top:1px solid var(--dshm-line)}
+.dshm [data-testid=dshm-unenrolled]{max-height:150px;overflow:auto;border-top:1px solid var(--dshm-line)}
 .dshm [data-testid=dshm-unenrolled] .dshm-ev{padding:4px 14px;border-bottom:0;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center;white-space:nowrap}
-.dshm [data-testid=dshm-unenrolled] .dshm-txt{min-width:0;overflow:hidden}
-.dshm [data-testid=dshm-unenrolled] .dshm-txt b{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:600 11px ui-monospace,Consolas,monospace;color:var(--dshm-mute);vertical-align:bottom}
-.dshm [data-testid=dshm-unenrolled] .dshm-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dshm [data-testid=dshm-unenrolled] .dshm-txt{min-width:0;overflow:hidden;display:flex;align-items:baseline;gap:8px}
+.dshm [data-testid=dshm-unenrolled] .dshm-txt b{flex:none;max-width:46%;overflow:hidden;text-overflow:ellipsis;font:600 11px ui-monospace,Consolas,monospace;color:var(--dshm-mute)}
+.dshm [data-testid=dshm-unenrolled] .dshm-meta{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px}
 .dshm [data-testid=dshm-unenrolled] .dshm-btn{min-height:22px;font-size:11px;opacity:.75}
 /* 工具条的「更多」：按钮始终挂载，收起时只是不占位 */
 .dshm-tools .dshm-more{display:none;flex-wrap:wrap;gap:6px;align-items:center}
