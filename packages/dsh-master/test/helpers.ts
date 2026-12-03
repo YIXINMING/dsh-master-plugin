@@ -40,11 +40,17 @@ export class FakeSessionPort implements SessionPort {
   models: ModelChoice[] = []
   /** ensureSession 收到的 model（每个会话一次）。 */
   chosen = new Map<string, AllowedRoute | undefined>()
-  async ensureSession(input: { id: string; model?: AllowedRoute | undefined }): Promise<void> {
+  /** ensureSession 收到的权限预设。 */
+  presetOf = new Map<string, string | undefined>()
+  /** 0.2.6：applyPreset 调用记录（已经把配置的预设落到已有会话上）。 */
+  applied: Array<{ id: string; preset: string }> = []
+  async ensureSession(input: { id: string; model?: AllowedRoute | undefined; preset?: string | undefined }): Promise<void> {
     this.ensured.push(input.id)
     this.chosen.set(input.id, input.model)
+    this.presetOf.set(input.id, input.preset)
     if (!this.live.has(input.id)) this.live.set(input.id, 'idle')
-  }  async allowedModels(): Promise<ModelChoice[]> { return this.models }
+  }
+  async applyPreset(id: string, preset: string): Promise<void> { this.applied.push({ id, preset }) }  async allowedModels(): Promise<ModelChoice[]> { return this.models }
   status(id: string): LiveStatus { return this.live.get(id) ?? 'cold' }
   async lastAssistantText(id: string) { return this.lastText.get(id) }
 }

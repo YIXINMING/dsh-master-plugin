@@ -2,6 +2,26 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.6
+
+### Changed
+- **Members no longer stop for an approval on every session.** The member permission preset now defaults to
+  `danger-full-access` (`projectMemberPreset`). Members write files and run commands without the host asking the user
+  each time; the state-folder / credential guard still refuses `$DSH_HOME/logs`, `.credentials.yaml`, `.env` and the
+  plugin state directories for every session, master included. Set `projectMemberPreset: workspace-write` to go back to
+  the narrow preset.
+- The configured preset is applied to **existing** member sessions when they are next woken (`applyPreset`), so changing
+  the config does not require respawning members. The member/master handbooks now describe the preset that is actually
+  in force instead of always claiming "workspace in-project edits only".
+
+### Added
+- **One member, one task.** `master_dispatch` refuses to hand a *heavy* task to a member that already delivered one, and
+  refuses any dispatch to a session that has been compacted twice or has taken ten dispatches. The error names the
+  delivered tasks and tells the master to `master_spawn` a successor (e.g. `dev-t006`) with a handoff brief. `reuse: true`
+  forces the old behaviour.
+- Compactions are recorded per session (`session/compacted`), and patrol reports a member whose session has been
+  compacted while it still has work in flight, so the master rotates instead of stacking tasks into a long context.
+
 ## 0.2.5
 
 ### Added

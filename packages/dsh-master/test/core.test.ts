@@ -101,7 +101,7 @@ describe('Core · 派活 / 回报 / 验收', () => {
     expect(s.store.getTask('T005')?.state).toBe('完成')
     await flush()
     expect(s.dport.calls.filter(c => c.to === 'exec-a').map(c => c.text.split('\n')[1])).toEqual(['派活：T005（重任务 · 闸门 G1）插件', '验收：T005 闸门 G1 打回', '验收：T005 闸门 G1 通过（任务完成）'])
-    await expect(tool(s.core, MASTER_ID, 'master_dispatch')({ ...heavy, text: '再做' })).rejects.toThrow(/已完成/)
+    await expect(tool(s.core, MASTER_ID, 'master_dispatch')({ ...heavy, text: '再做', reuse: true })).rejects.toThrow(/已完成/)
   })
   it('ask_user 记一条待定事项', async () => {
     await tool(s.core, MASTER_ID, 'master_ask_user')({ task: 'T005', question: '用哪个 key？', options: ['A', 'B'] })

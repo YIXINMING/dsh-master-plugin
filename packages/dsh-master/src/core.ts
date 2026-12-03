@@ -63,8 +63,10 @@ export interface AllowedRoute { provider: string; model: string }
 /** 授权路由 + 宿主目录里的显示名（给总管挑模型时看）。 */
 export interface ModelChoice extends AllowedRoute { name?: string | undefined; description?: string | undefined }
 export interface SessionPort {
-  /** preset：权限预设（G6-4 项目成员默认「工作区内修改」）；不给就用插件配置的默认值。 */
+  /** preset：权限预设（G6-4 项目成员默认取配置 projectMemberPreset）；不给就用插件配置的默认值。 */
   ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined }): Promise<void>
+  /** 0.2.6：把一个已经存在的会话切到某个权限预设（改了配置不用重建会话）。宿主没这个能力就跳过。 */
+  applyPreset?(id: string, preset: string): Promise<void>
   /** 宿主授权可挑的模型（设置 → 子智能体 → 模型选择里勾的那些）。没授权就空数组。 */
   allowedModels(): Promise<ModelChoice[]>
   status(id: string): LiveStatus
@@ -251,8 +253,9 @@ export class Core {
         run: (a, caller) => this.spawn(obj(a), caller) },
       { name: 'master_models', description: '列出能给成员挑的模型（宿主授权清单：设置 → 子智能体 → 模型选择里勾的那些）。给成员指定不同模型前先看这里。',
         parameters: schema({}, []), run: async () => ({ models: await this.port.allowedModels() }) },
-      { name: 'master_dispatch', description: '给执行会话派一件任务（轻任务 L<月日>-<序号> 或重任务 T<三位数>）。重任务必须给闸门、预计耗时、产物目录、续跑方式。同样的派活重复调用不会重复投递。',
+      { name: 'master_dispatch', description: '给执行会话派一件任务（轻任务 L<月日>-<序号> 或重任务 T<三位数>）。重任务必须给闸门、预计耗时、产物目录、续跑方式。同样的派活重复调用不会重复投递。一件任务一个成员：成员交过重任务、或会话压缩过 2 次 / 接过 10 次活，再派会被拒，要换新成员（确实沿用就加 reuse: true）。',
         parameters: schema({ task: S('任务 ID：T005 或 L1103-1'), kind: S('light 或 heavy', { enum: ['light', 'heavy'] }), title: S('一句话标题'), to: S('执行会话 ID 或名字'), gate: S('重任务当前闸门，如 G1'), text: S('派活说明（要自足，执行会话看不到你和用户的对话）'),
+          reuse: { type: 'boolean', description: '确实要沿用同一个会话接着做（默认不做：一件任务一个成员；用了要先把交接要点写进 text）' },
           expected: S('重任务：预计耗时'), output: S('重任务：产物目录'), resume: S('重任务：续跑方式（断了从哪接着做）'),
           ...(this.opts.projectRoot ? {
             claims: { type: 'array', items: { type: 'string' }, description: `认领：这件任务要改的目录或文件（相对项目根 ${this.opts.projectRoot} 或绝对路径）。别的成员写这些路径会被拦；和别的成员的有效认领重叠会被拒。再派同一任务的下一个闸门时不写就沿用上次的` },
@@ -391,7 +394,8 @@ export class Core {
     if (wt) this.store.setMeta(`worktree:${id}`, wt)
     if (model) this.store.setMeta(`model:${id}`, JSON.stringify(model))
     this.store.addEvent({ at: bjtIso(now), session: id, type: existed ? 'session/reopened' : 'session/spawned', data: { by: caller, cwd, title } })
-    await this.port.ensureSession({ id, cwd, title, role: 'exec', preset: root ? (this.opts.memberPreset ?? 'workspace-write') : undefined, model })
+    await this.port.ensureSession({ id, cwd, title, role: 'exec', preset: root ? this.memberPreset() : undefined, model })
+    if (root) this.store.setMeta(`preset:${id}`, this.memberPreset())
     this.ensureHandbook(id)
     return { id, status: this.port.status(id), existed: Boolean(existed), ...(model ? { model } : {}), ...(wt ? { worktree: wt } : {}), ...(this.opts.mem ? { handbook: this.opts.mem.docs.abs(this.handbookFile(id, handbook)) } : {}) }
   }
@@ -415,6 +419,7 @@ export class Core {
     if ((kind === 'heavy') !== task.startsWith('T')) throw new ToolInputError('重任务用 T 编号，轻任务用 L 编号')
     const title = str(a, 'title', { required: true, max: 120 })!
     const to = this.activeExec(str(a, 'to', { required: true })!)
+    this.assertFreshSession(to, kind, a.reuse === true)
     const text = str(a, 'text', { required: true })!
     const gate = normGate(str(a, 'gate', { max: 40 })) ?? null
     const meta: Record<string, string> = {}
@@ -487,11 +492,44 @@ export class Core {
       tasks: tasks.filter(t => t.owner === s.id && t.state !== '完成').map(t => ({ id: t.id, state: t.state, gate: t.gate })) }))
   }
 
-  /** 这个会话被指定的模型（master_spawn 传的），没有就 undefined。 */
-  private modelOf(id: string): AllowedRoute | undefined {
+  /** 这个会话被指定的模型（master_spawn 传的），没有就 undefined。 */  private modelOf(id: string): AllowedRoute | undefined {
     const raw = this.store.getMeta(`model:${id}`)
     if (!raw) return undefined
     try { const v = JSON.parse(raw); return typeof v?.provider === 'string' && typeof v?.model === 'string' ? { provider: v.provider, model: v.model } : undefined } catch { return undefined }
+  }
+
+  /** 成员会话的权限预设：配置写什么就是什么（默认 workspace-write；写 danger-full-access 就不再弹审批）。 */
+  memberPreset(): string { return this.opts.memberPreset ?? 'workspace-write' }
+
+  /**
+   * 0.2.6：一个会话的负载 —— 接过几次活、被压缩过几次。
+   * 都取库里已经有的事件，不读会话记录（读整份记录很贵）。
+   */
+  loadOf(sessionId: string): { dispatches: number; compactions: number } {
+    return {
+      dispatches: this.store.events({ session: sessionId, type: 'task/dispatched' }).length,
+      compactions: this.store.events({ session: sessionId, type: 'session/compacted' }).length,
+    }
+  }
+
+  /**
+   * 0.2.6：一件任务一个成员。一个会话一直往下做，上下文越滚越长，上一件的线索会带进下一件，
+   * 压缩之后更容易丢东西。这里在派活时挡住：
+   * - 重任务：这个成员已经交过任务（完成 / 取消）⇒ 要新成员，除非明确 reuse。
+   * - 任何任务：这个会话压缩过 2 次、或者接过 10 次活 ⇒ 要新成员，除非明确 reuse。
+   */
+  private assertFreshSession(to: string, kind: 'light' | 'heavy', reuse: boolean): void {
+    if (reuse) return
+    const done = this.store.listTasks().filter(t => t.owner === to && TERMINAL_TASK_STATES.has(t.state))
+    if (kind === 'heavy' && done.length) {
+      throw new ToolInputError(`${to} 已经交过 ${done.map(t => t.id).join('、')}，收线了。一件重任务一个成员：别在旧会话上接着做——上下文越滚越长，上一件的线索会带进下一件。` +
+        `用 master_spawn 建个新成员（名字带上任务号，如 dev-t006），把交接要点（改了哪些文件、做到哪、下一步）写进派活说明。确实要沿用这个会话就加 reuse: true。`)
+    }
+    const load = this.loadOf(to)
+    if (load.compactions >= 2 || load.dispatches >= 10) {
+      throw new ToolInputError(`${to} 这个会话已经接过 ${load.dispatches} 次活${load.compactions ? `、压缩过 ${load.compactions} 次` : ''}，上下文太长了。` +
+        `换一个新成员承接（master_spawn，派活说明里写交接要点），或者确实要接着做就加 reuse: true。`)
+    }
   }
 
   async close(a: Record<string, unknown>, caller: string) {
@@ -808,6 +846,15 @@ export class Core {
       if (role === 'exec' && now - u >= 0 && now - u <= USER_TURN_WINDOW_MS) this.store.setMeta(`userturn:${sessionId}`, String(now))
       // 一条用户消息只认领一轮：开始跑了就用掉（g2-flow 回归：用户说完、10 秒内派活开的一轮被误当成用户开的，空闲提醒没了）
       if (role === 'exec') this.store.setMeta(`usermsg:${sessionId}`, '')
+      // 0.2.6：配置里的成员权限预设要落到已经有历史的成员会话上（改了 projectMemberPreset 不用重建会话）
+      if (role === 'exec') {
+        const preset = this.memberPreset()
+        if (this.store.getMeta(`preset:${sessionId}`) !== preset) {
+          this.store.setMeta(`preset:${sessionId}`, preset)
+          const p = this.port.applyPreset?.(sessionId, preset)
+          if (p) void p.catch(() => { /* 宿主没这个能力就跳过 */ })
+        }
+      }
       if (role === 'master') this.store.setMeta(`turntools:${sessionId}`, '[]')
       return
     }
@@ -907,6 +954,8 @@ export class Core {
   onCompaction(sessionId: string, marker: string): void {
     const role = this.roleOf(sessionId)
     if (!role) return
+    // 0.2.6：记一笔「这个会话被压缩过」——派活时据此判断该不该换人（换人前要先交接）
+    this.store.addEvent({ at: bjtIso(this.clock()), session: sessionId, type: 'session/compacted', data: { role, marker } })
     const row = this.store.getSession(sessionId)!
     const hbRel = this.handbookFile(sessionId, row.handbook)
     const hb = this.opts.mem ? this.opts.mem.docs.abs(hbRel) : row.handbook ?? '（无）'

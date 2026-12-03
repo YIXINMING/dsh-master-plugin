@@ -58,7 +58,7 @@ export interface Config {
   credentialPaths?: string[]
   /** G7 ④：项目总管的权限预设。默认 danger-full-access（完全权限，Frank 11-07 #427 定）；写 workspace-write 就收窄成「工作区内修改」。 */
   projectMasterPreset?: string
-  /** G6-4：项目成员的权限预设（默认 workspace-write：只写项目根，往外写弹等你批）。 */
+  /** G6-4 / 0.2.6：项目成员的权限预设。默认 danger-full-access（成员不再每次弹审批；凭据与实例日志仍由守卫星拦着）；写 workspace-write 就收窄成「工作区内修改」，往外写会弹等你批。 */
   projectMemberPreset?: string
   sessionModel?: { provider: string; model: string }
   rate?: { perMinute?: number; maxBytes?: number; maxAttempts?: number; backoffMs?: number }
@@ -191,7 +191,7 @@ export function apply(ctx: any, config: Config = {}): void {
     const delivery = new Delivery(store, ports, systemClock, deliveryOpts)
     const u = { key, project, store, mem, delivery, backupDir, pushed: new Map<string, Set<string>>(), filePush: new FilePushGate(file => mem.relatedForFiles([file])) } as Unit
     u.core = new Core(store, delivery, ports, systemClock, { idleGraceMs: config.idleGraceMs ?? 120_000, mem, heavy, directToMember: config.directToMember !== false,
-      ...(project ? { masterId: project.master, memberPrefix: memberPrefixOf(project), projectRoot: project.root, memberPreset: config.projectMemberPreset ?? 'workspace-write', masterPreset: masterPresetOf(config) } : {}),
+      ...(project ? { masterId: project.master, memberPrefix: memberPrefixOf(project), projectRoot: project.root, memberPreset: config.projectMemberPreset ?? 'danger-full-access', masterPreset: masterPresetOf(config) } : {}),
       // G14 ⑧：master_patrol 还返回最近 7 天哪类发现叫醒最多、白叫的占多少
       patrol: async () => ({ findings: u.patrol.findings(), wakeStats: u.core.wakeStats() }), tag: (caller, a) => u.attrib.tag(caller, a),
       doctor: () => ({ problems: doctor(store, mem, { now: systemClock(), backupDir }) }),
@@ -256,7 +256,7 @@ export function apply(ctx: any, config: Config = {}): void {
         // 有上次成功的就用上次的并写明可能过期；从没成功过就给最小守则，让它先别动任务、告诉用户
         try {
           const row = u.store.getSession(agent.id)
-          lastGood = [rolePrompt(role, agent.id, u.mem.docs.abs(u.core.handbookFile(agent.id, row?.handbook)), u.core.masterId, u.project ? { root: u.project.root, worktree: u.store.getMeta(`worktree:${agent.id}`), paused: role === 'master' ? pausedView(u) : undefined } : undefined), u.mem.residentSummary(), u.core.aliasTable()].filter(Boolean).join('\n\n') // G14 审稿 SHOULD 7 ⑩：叫法对照表
+          lastGood = [rolePrompt(role, agent.id, u.mem.docs.abs(u.core.handbookFile(agent.id, row?.handbook)), u.core.masterId, u.project ? { root: u.project.root, worktree: u.store.getMeta(`worktree:${agent.id}`), memberPreset: u.core.memberPreset(), paused: role === 'master' ? pausedView(u) : undefined } : undefined), u.mem.residentSummary(), u.core.aliasTable()].filter(Boolean).join('\n\n') // G14 审稿 SHOULD 7 ⑩：叫法对照表
           lastErr = ''
           return lastGood
         } catch (e) {

@@ -42,6 +42,10 @@ export class Patrol {
       }
       if (this.core.port.status(s.id) === 'running' && turn?.started_ms && now - turn.started_ms > this.opts.longRunMs)
         out.push({ key: `long-run:${s.id}:${turn.started_ms}`, text: `${s.id} 这一轮已经跑了 ${min(now - turn.started_ms)} 分钟` })
+      // 0.2.6：这个会话被压缩过 ⇒ 上下文已经很长，收尾后别再往同一个会话里派活（派活时插件也会拦）
+      const load = this.core.loadOf(s.id)
+      if (load.compactions >= 1 && this.core.activeTasks(s.id).length)
+        out.push({ key: `rotate:${s.id}:${load.compactions}`, text: `${s.id} 的会话已经压缩过 ${load.compactions} 次（接过 ${load.dispatches} 次活），上下文很长：这件任务收尾后 master_close 收线，下一件用新成员承接；中途要换就先把在途状态写进派活说明。` })
     }
     // 待验收没人管：成员报「就绪」后停了，总管一直没验收 ⇒ 任务一直卡在待验收。
     // 上面的 stalled 看的是「多久没回报」，成员报完就停 ⇒ 一直在回报、永远不stalled，漏掉这一类。

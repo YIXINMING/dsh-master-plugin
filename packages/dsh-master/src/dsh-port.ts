@@ -107,6 +107,12 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
     this.ctx.permissionPresets?.set(r.agent.session, input.preset ?? this.opts.permissionPreset)
   }
 
+  /** 0.2.6：把已经存在的会话切到配置里的权限预设（成员被唤醒时落一次，改配置不用重建会话）。 */
+  async applyPreset(id: string, preset: string): Promise<void> {
+    const agent = await this.resolve(id)
+    this.ctx.permissionPresets?.set(agent.session, preset)
+  }
+
   /**
    * 宿主授权的模型清单：设置 → 子智能体 → 模型选择里勾的那些。
    * 只给总管看这些，它给成员挑模型时不能挑清单外的。
