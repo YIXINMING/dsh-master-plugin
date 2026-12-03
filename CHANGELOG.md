@@ -2,6 +2,22 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.8
+
+Our own release.
+
+### Changed
+- **The right-hand board reads quieter.** Same information, fewer competing elements:
+  - Task rows now carry a state colour bar (in progress / waiting / blocked / done) plus a soft-tinted state pill
+    instead of a solid badge, so a row can be classified before reading it.
+  - Completed rows are desaturated and their title drops to normal weight; group labels are small caps-style.
+  - Counters in the status bar became pills; member chips shrank to dim single-line chips and only light up when busy.
+  - Row actions (`☆` / 收起 / 叫法) fade to 55% until the row is hovered or focused.
+  - The unenrolled-session list renders as small muted mono lines instead of full-width rows.
+  - Primary action is blue again (the old green `＋ 新任务` fought with the status colours).
+- **Contract kept:** every `data-testid`, button label and DOM class the e2e suite clicks stays exactly as it was —
+  this is a CSS/typography layer plus a `data-tone` attribute on rows, not a restructure.
+
 ## 0.2.7
 
 Our own release (upstream is stalled at 0.2.4; 0.2.5–0.2.7 live on our fork until PR #2 lands).
