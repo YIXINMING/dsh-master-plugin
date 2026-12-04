@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import type { DeliveryPort, DeliverInput } from './delivery.ts'
 import { SOURCE_KIND } from './delivery.ts'
-import type { SessionPort, LiveStatus, AllowedRoute, ModelChoice } from './core.ts'
+import type { SessionPort, LiveStatus, AllowedRoute, ModelChoice, AllowedModels, CatalogModel } from './core.ts'
 import type { PanelPort, ContentPart, TurnText } from './panel-service.ts'
 import type { Role } from './store.ts'
 
@@ -15,9 +15,20 @@ type Agent = any
 
 export const PRESET_IDS = { master: 'dsh-master-master', exec: 'dsh-master-exec' } as const
 
-export interface PortOptions { sessionModel?: { provider: string; model: string } | undefined; permissionPreset: string }
+export interface PortOptions {
+  sessionModel?: { provider: string; model: string } | undefined
+  permissionPreset: string
+  /** G20：插件配置里给总管挑的模型（优先于宿主「子智能体 → 模型选择」）。 */
+  memberModels?: Array<{ provider: string; model: string; note?: string }> | undefined
+}
 /** 0.2.7：审批是独立于沙箱的第二个维度（ask / never）。never = 不弹窗，越界的写直接失败。 */
 export type ApprovalPolicy = 'ask' | 'never'
+
+/** 宿主没有「只给这个会话选模型、不改默认」的接口（DSH 0.2.1 没有 agent.model）。 */
+export class ModelUnsupportedError extends Error {}
+const pickRoute = (v: any): AllowedRoute | undefined => v && typeof v.provider === 'string' && typeof v.model === 'string' ? { provider: v.provider, model: v.model } : undefined
+const validRoutes = (list: unknown): AllowedRoute[] => (Array.isArray(list) ? list : [])
+  .filter((r: any) => typeof r?.provider === 'string' && typeof r?.model === 'string' && r.provider !== '' && r.model !== '')
 
 /** 设置里那个命名空间（宿主插件的 id）：子智能体模型选择。 */
 const SUBAGENT_MODEL_SELECTION_NS = 'subagent-model-selection-settings'
@@ -111,12 +122,13 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
     // 成员自己选的模型（总管派活时定的）优先于插件的全局 sessionModel。
     // 用 agent.model.select 而不是 sessionController.selectModel：后者还会把选择存成
     // 全局默认模型（agentDefaultModel.saveSelection），每派一个成员就会改掉用户的默认。
-    if (input.model) {
-      const agent = r.agent
-      if (typeof agent.model?.select !== 'function') throw new Error('这个 DSH 版本不支持只给一个会话选模型（没有 agent.model）')
-      agent.model.select({ provider: input.model.provider, model: input.model.model })
-      await this.ctx.sessionPersistence?.flush?.()
-    }
+    if (input.model) await this.selectOn(r.agent, input.model)
+  }
+
+  private async selectOn(agent: Agent, route: AllowedRoute): Promise<void> {
+    if (typeof agent?.model?.select !== 'function') throw new ModelUnsupportedError('这个 DSH 版本不支持只给一个会话选模型（没有 agent.model，DSH 0.2.1）。请升级到 DSH 0.2.2 或更新的版本')
+    agent.model.select({ provider: route.provider, model: route.model })
+    await this.ctx.sessionPersistence?.flush?.()
   }
 
   /** 宿主能不能只给一个会话选模型、不改全局默认（0.2.2 起有 agent.model）。 */
@@ -125,6 +137,38 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
       const r = await this.ctx.sessionController.resolveAgent(probeSessionId)
       return !('error' in r) && typeof r.agent?.model?.select === 'function'
     } catch { return false }
+  }
+
+  /** 宿主目录里现在能用的模型（只放有值的字段）。目录拿不到 ⇒ 抛错，调用方报清楚。 */
+  async catalogModels(): Promise<CatalogModel[]> {
+    const catalog = await this.ctx.sessionController.modelCatalog()
+    const routable = new Set<string>(Array.isArray(catalog?.routableProviders) ? catalog.routableProviders : (catalog?.groups ?? []).map((g: any) => g.id))
+    const out: CatalogModel[] = []
+    for (const g of catalog?.groups ?? []) {
+      if (!routable.has(g.id)) continue
+      for (const m of g.models ?? []) {
+        if (typeof m?.id !== 'string') continue
+        out.push({ provider: String(g.id), model: m.id, ...(typeof m.name === 'string' && m.name ? { name: m.name } : {}), ...(typeof g.name === 'string' && g.name ? { providerName: g.name } : {}) })
+      }
+    }
+    return out
+  }
+
+  /** 选模型（总管 master_set_model / 看板）：只改这个会话，不改全局默认。返回换之前的模型。 */
+  async selectModel(id: string, route: AllowedRoute): Promise<{ from?: AllowedRoute }> {
+    const agent = await this.resolve(id)
+    const from = this.modelOfAgent(agent)
+    await this.selectOn(agent, route)
+    return from ? { from } : {}
+  }
+
+  /** 会话现在实际用的模型（宿主 agent.model.current()）；会话没加载 / 宿主不支持 ⇒ undefined。 */
+  currentModel(id: string): AllowedRoute | undefined {
+    return this.modelOfAgent(this.ctx.agents.get(id))
+  }
+
+  private modelOfAgent(agent: Agent): AllowedRoute | undefined {
+    try { return pickRoute(agent?.model?.current?.()) } catch { return undefined }
   }
 
   /**
@@ -143,34 +187,36 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
   }
 
   /**
-   * 宿主授权的模型清单：设置 → 子智能体 → 模型选择里勾的那些。
-   * 只给总管看这些，它给成员挑模型时不能挑清单外的。
+   * 总管能给成员挑的模型（两种来源都支持）：
+   * 1. 插件配置 memberModels.allowed（写了就只用它）；
+   * 2. 宿主「设置 → 子智能体 → 模型选择」：先读服务 subagentModelSelection.current()，读不到再读 settings.describe()。
+   * 都没有 ⇒ 空清单（总管不能挑）。每条带宿主目录里的显示名、能不能用；只放有值的字段（宿主拒收 undefined）。
    */
-  async allowedModels(): Promise<ModelChoice[]> {
-    const routes = this.authorizedRoutes()
-    if (!routes.length) return []
-    const names = new Map<string, { name?: string; description?: string }>()
-    try {
-      const catalog = await this.ctx.sessionController.modelCatalog()
-      for (const group of catalog.groups ?? []) {
-        for (const model of group.models ?? []) {
-          names.set(`${group.id}/${model.id}`, { name: model.name, description: model.description })
-        }
-      }
-    } catch { /* 目录拿不到就只给路由，不给名字 */ }
-    return routes.map(route => ({ ...route, ...(names.get(`${route.provider}/${route.model}`) ?? {}) }))
+  async allowedModels(): Promise<AllowedModels> {
+    const cfg = validRoutes(this.opts.memberModels)
+    const source: AllowedModels['source'] = cfg.length ? 'config' : 'host'
+    const routes: Array<AllowedRoute & { note?: string }> = cfg.length ? (cfg as Array<AllowedRoute & { note?: string }>) : this.hostRoutes()
+    if (!routes.length) return { source: 'none', models: [] }
+    let catalog: CatalogModel[] | undefined
+    try { catalog = await this.catalogModels() } catch { catalog = undefined }
+    const models: ModelChoice[] = routes.map(r => {
+      const hit = catalog?.find(c => c.provider === r.provider && c.model === r.model)
+      return { provider: r.provider, model: r.model, ...(hit?.name ? { name: hit.name } : {}),
+        ...(typeof r.note === 'string' && r.note ? { note: r.note } : {}), ...(catalog ? { available: Boolean(hit) } : {}) }
+    })
+    return { source, models }
   }
 
-  /** 读设置命名空间里的授权路由（设置 → 子智能体 → 模型选择）。 */
-  private authorizedRoutes(): AllowedRoute[] {
+  /** 宿主「子智能体 → 模型选择」里勾的（开了才算）。 */
+  private hostRoutes(): AllowedRoute[] {
+    const fromValue = (v: any): AllowedRoute[] => v?.enabled ? validRoutes(v.allowedModels).map(r => ({ provider: r.provider, model: r.model })) : []
     try {
-      const settings = this.ctx.get?.('settings')
-      const rows = settings?.describe?.() ?? []
-      const row = rows.find((r: any) => r?.ns === SUBAGENT_MODEL_SELECTION_NS)
-      const value = row?.value as { enabled?: boolean; allowedModels?: AllowedRoute[] } | undefined
-      if (!value?.enabled) return []
-      const list = Array.isArray(value.allowedModels) ? value.allowedModels : []
-      return list.filter((r): r is AllowedRoute => typeof r?.provider === 'string' && typeof r?.model === 'string' && r.provider !== '' && r.model !== '')
+      const svc = this.ctx.get?.('subagentModelSelection')
+      if (svc && typeof svc.current === 'function') return fromValue(svc.current())
+    } catch { /* 服务读不到（或开了但一个都没勾时宿主报错）⇒ 退回读设置 */ }
+    try {
+      const rows = this.ctx.get?.('settings')?.describe?.() ?? []
+      return fromValue(rows.find((r: any) => r?.ns === SUBAGENT_MODEL_SELECTION_NS)?.value)
     } catch { return [] }
   }
 

@@ -230,7 +230,7 @@ describe('面板 · 接口只挂 connection.fetch（钉子）', () => {
     const lockedSrc = fs.readFileSync(path.join(import.meta.dirname, '../src/locked-mode.ts'), 'utf8')
     expect(lockedSrc).not.toMatch(/webServer/) // 降级模式必须走和正常模式同一套 connection.fetch 通道
     const fetchRoutes = [...src.matchAll(/(?:getRoute\(|connection\.fetch\.register\(\{ path: )'([^']+)'/g)].map(m => m[1])
-    expect(fetchRoutes.sort()).toEqual(['/api/dsh-master/action', '/api/dsh-master/candidates', '/api/dsh-master/projects', '/api/dsh-master/refs', '/api/dsh-master/sessions', '/api/dsh-master/state', '/api/dsh-master/thread', '/api/dsh-master/turn', '/api/dsh-master/turns', '/api/dsh-master/whoami'])
+    expect(fetchRoutes.sort()).toEqual(['/api/dsh-master/action', '/api/dsh-master/candidates', '/api/dsh-master/models', '/api/dsh-master/projects', '/api/dsh-master/refs', '/api/dsh-master/sessions', '/api/dsh-master/state', '/api/dsh-master/thread', '/api/dsh-master/turn', '/api/dsh-master/turns', '/api/dsh-master/whoami'])
     expect(src).not.toMatch(/dsh-master\/upload/) // G4c 删掉的上传接口不再挂
   })
 })
@@ -273,5 +273,62 @@ describe('面板 · G7 ⑨ 结案后补问的等你定', () => {
     const active = s.panel.state({ view: 'active' })
     expect(active.tasks.map((t: any) => [t.id, t.closed, t.openAsks])).toEqual([['L1107-1', true, 1]])
     expect(s.panel.state({ view: 'archived' }).tasks).toEqual([])
+  })
+})
+
+// G20：看板「会话」页的模型下拉 + 「换模型」动作（只改那个会话，不动全局默认）
+describe('面板 · 会话模型（G20）', () => {
+  let s: ReturnType<typeof setupPanel>
+  beforeEach(async () => {
+    s = setupPanel(); await s.core.ensureMaster(tmpdir('m2'))
+  })
+
+  it('modelsView：目录里现在能用的都列出来，授权清单里的排前面并标出来', async () => {
+    const sport = (s.core.port as FakeSessionPort)
+    sport.models = [{ provider: 'wb-proxy', model: 'space-bunny', name: 'Space Bunny' }]
+    sport.catalog = [
+      { provider: 'other', model: 'cheap', name: 'Cheap', providerName: 'Other' },
+      { provider: 'wb-proxy', model: 'space-bunny', name: 'Space Bunny', providerName: 'WB' },
+    ]
+    const v = await s.panel.modelsView() as any
+    expect(v.supported).toBe(true)
+    expect(v.source).toBe('host')
+    expect(v.models.map((m: any) => m.key)).toEqual(['wb-proxy/space-bunny', 'other/cheap'])
+    expect(v.models[0]).toMatchObject({ allowed: true, label: 'Space Bunny · WB' })
+    expect(v.models[1].allowed).toBe(false)
+  })
+
+  it('modelsView：宿主不支持单独换模型 ⇒ supported=false（下拉不给选）', async () => {
+    const sport = (s.core.port as FakeSessionPort)
+    sport.supported = false
+    expect((await s.panel.modelsView() as any).supported).toBe(false)
+  })
+
+  it('set-model：只改这个会话，记一条 session/model 事件（via=panel）', async () => {
+    ;(s.core.port as FakeSessionPort).models = [{ provider: 'wb-proxy', model: 'space-bunny' }]
+    await s.core.spawn({ name: 'a', cwd: tmpdir('a2'), title: 'A', model: 'wb-proxy/space-bunny' }, MASTER_ID)
+    const sport = (s.core.port as FakeSessionPort)
+    sport.catalog = [{ provider: 'wb-proxy', model: 'space-bunny' }, { provider: 'wb-proxy', model: 'fast' }]
+    const r = await s.panel.act({ action: 'set-model', session: 'exec-a', model: 'wb-proxy/fast' }) as any
+    expect(r.ok).toBe(true)
+    expect(r.model).toEqual({ provider: 'wb-proxy', model: 'fast' })
+    expect(sport.picked.get('exec-a')).toEqual({ provider: 'wb-proxy', model: 'fast' })
+    const ev = s.store.events({ session: 'exec-a', type: 'session/model' }).at(-1)!
+    expect(JSON.parse(ev.data)).toMatchObject({ via: 'panel', by: 'user', to: 'wb-proxy/fast', from: 'wb-proxy/space-bunny' })
+  })
+
+  it('set-model：目录里没有的模型 ⇒ bad_state，且不动原来的', async () => {
+    ;(s.core.port as FakeSessionPort).models = [{ provider: 'wb-proxy', model: 'space-bunny' }]
+    await s.core.spawn({ name: 'a', cwd: tmpdir('a3'), title: 'A', model: 'wb-proxy/space-bunny' }, MASTER_ID)
+    const sport = (s.core.port as FakeSessionPort)
+    sport.catalog = [{ provider: 'wb-proxy', model: 'space-bunny' }]
+    await expect(s.panel.act({ action: 'set-model', session: 'exec-a', model: 'wb-proxy/gone' })).rejects.toThrow(/现在用不了/)
+    expect(sport.picked.get('exec-a')).toEqual({ provider: 'wb-proxy', model: 'space-bunny' })
+  })
+
+  it('validateAction：set-model 要 provider/model，session 只许常见字符', () => {
+    expect(validateAction({ action: 'set-model', session: 'exec-a', model: 'wb-proxy/fast' })).toEqual({ action: 'set-model', session: 'exec-a', model: 'wb-proxy/fast' })
+    expect(validateAction({ action: 'set-model', session: 'exec-a', model: 'fast' })).toHaveProperty('error')
+    expect(validateAction({ action: 'set-model', session: 'a b', model: 'p/m' })).toHaveProperty('error')
   })
 })

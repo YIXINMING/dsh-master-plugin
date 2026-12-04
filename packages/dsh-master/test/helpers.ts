@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Store } from '../src/store.ts'
 import type { DeliverInput, DeliveryPort } from '../src/delivery.ts'
-import type { SessionPort, LiveStatus, AllowedRoute, ModelChoice } from '../src/core.ts'
+import type { SessionPort, LiveStatus, AllowedRoute, ModelChoice, AllowedModels, CatalogModel } from '../src/core.ts'
 
 export function tmpdir(name: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `dshm-${name}-`))
@@ -38,6 +38,10 @@ export class FakeSessionPort implements SessionPort {
   lastText = new Map<string, string>()
   /** 宿主授权可挑的模型（设置 → 子智能体 → 模型选择）。 */
   models: ModelChoice[] = []
+  /** G20：宿主目录里现在能用的模型；不给就用 models 里的（测试里两者通常一致）。 */
+  catalog: CatalogModel[] | undefined
+  /** G20：会话现在实际用的模型（selectModel 之后）。 */
+  picked = new Map<string, AllowedRoute>()
   /** 宿主支不支持只给一个会话选模型（DSH 0.2.1 没有 agent.model ⇒ false）。 */
   supported = true
   /** ensureSession 收到的 model（每个会话一次）。 */
@@ -53,10 +57,23 @@ export class FakeSessionPort implements SessionPort {
     this.chosen.set(input.id, input.model)
     this.presetOf.set(input.id, input.preset)
     this.approvalOf.set(input.id, input.approval)
+    // 宿主真的把模型落到这个会话上了 ⇒ 之后 currentModel 读得到（换模型时能报出「原来是什么」）
+    if (input.model) this.picked.set(input.id, { provider: input.model.provider, model: input.model.model })
     if (!this.live.has(input.id)) this.live.set(input.id, 'idle')
   }
-  async applyPreset(id: string, preset: string, approval?: string | undefined): Promise<void> { this.applied.push({ id, preset, approval }) }  async allowedModels(): Promise<ModelChoice[]> { return this.models }
+  async applyPreset(id: string, preset: string, approval?: string | undefined): Promise<void> { this.applied.push({ id, preset, approval }) }
+  async allowedModels(): Promise<AllowedModels> { return { source: this.models.length ? 'host' : 'none', models: this.models } }
   async modelSupported(): Promise<boolean> { return this.supported }
+  async catalogModels(): Promise<CatalogModel[]> {
+    return this.catalog ?? this.models.map(m => ({ provider: m.provider, model: m.model, ...(m.name ? { name: m.name } : {}) }))
+  }
+  async selectModel(id: string, route: AllowedRoute): Promise<{ from?: AllowedRoute }> {
+    const from = this.picked.get(id)
+    this.picked.set(id, { provider: route.provider, model: route.model })
+    this.chosen.set(id, route)
+    return from ? { from } : {}
+  }
+  currentModel(id: string): AllowedRoute | undefined { return this.picked.get(id) }
   status(id: string): LiveStatus { return this.live.get(id) ?? 'cold' }
   async lastAssistantText(id: string) { return this.lastText.get(id) }
 }

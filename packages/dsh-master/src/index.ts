@@ -66,6 +66,8 @@ export interface Config {
   /** 0.2.7：成员的审批行为（ask / never）。跟 workspace-write 一起用 never，就是「沙箱受限但不打扰」：越界的写直接失败，不弹窗。 */
   projectMemberApproval?: 'ask' | 'never'
   sessionModel?: { provider: string; model: string }
+  /** G20：总管能给成员挑的模型。写了就只用它；不写就用 DSH「设置 → 子智能体 → 模型选择」里勾的。note 给总管看（比如「贵，只给验收用」）。 */
+  memberModels?: { allowed?: Array<{ provider: string; model: string; note?: string }> }
   rate?: { perMinute?: number; maxBytes?: number; maxAttempts?: number; backoffMs?: number }
   /** 巡检间隔（默认 10 分钟）、停滞阈值（默认 2 小时）、单轮过长阈值（默认 1 小时）。 */
   patrol?: { intervalMs?: number; stallMs?: number; longRunMs?: number; firstBackupMs?: number; waitMs?: number; rescanMs?: number; heavyStuckMs?: number; reviewStallMs?: number }
@@ -147,7 +149,7 @@ export function apply(ctx: any, config: Config = {}): void {
     return
   }
   ctx.effect(() => lock.release)
-  const ports = new DshPorts(ctx, { sessionModel: config.sessionModel, permissionPreset: config.permissionPreset ?? 'danger-full-access' }, config.faultFile)
+  const ports = new DshPorts(ctx, { sessionModel: config.sessionModel, permissionPreset: config.permissionPreset ?? 'danger-full-access', memberModels: config.memberModels?.allowed }, config.faultFile)
   const r = config.rate ?? {}
   const deliveryOpts = {
     ...(r.perMinute ? { ratePerMinute: r.perMinute } : {}), ...(r.maxBytes ? { maxBytes: r.maxBytes } : {}),
@@ -782,6 +784,8 @@ ${list}
   })
   getRoute('/api/dsh-master/thread', async q => (await unitFor(q)).panel.thread(q.get('task') || null))
   getRoute('/api/dsh-master/sessions', async q => (await unitFor(q)).panel.sessionsView())
+  // G20：看板「会话」页模型下拉（宿主目录里现在能用的 + 哪些在授权清单里 + 宿主支不支持单独换）
+  getRoute('/api/dsh-master/models', async q => (await unitFor(q)).panel.modelsView())
   getRoute('/api/dsh-master/projects', () => ({ projects: projectList(), legacyMaster: legacyMode === 'off' ? null : legacy.core.masterId }))
   // 会话标题栏按钮 / 左侧入口用：这个会话是谁、归哪个总管
   getRoute('/api/dsh-master/whoami', async q => { const sid = q.get('session') ?? ''; const u = await unitForSession(sid); return { role: u.core.roleOf(sid) ?? null, master: u.core.masterId, project: u.project?.id ?? null } })

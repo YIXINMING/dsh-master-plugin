@@ -72,8 +72,18 @@ describe('成员模型 · 总管自己挑', () => {
 
   it('挑的模型记进花名册（master_sessions 看得到）', async () => {
     await tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'minimax-m3.1-flash' })
-    const out = await tool(s.core, MASTER_ID, 'master_sessions')({}) as { sessions: { id: string; model?: { provider: string; model: string } }[] }
-    expect(out.sessions.find(x => x.id === 'exec-a')?.model).toEqual({ provider: 'wb-proxy', model: 'minimax-m3.1-flash' })
+    const out = await tool(s.core, MASTER_ID, 'master_sessions')({}) as { sessions: { id: string; model?: string; modelLive?: boolean }[] }
+    // G20 起花名册里的 model 是 'provider/model' 字符串（之前是 { provider, model } 对象）；modelLive=false = 会话没加载，显示的是最后一次指定的
+    expect(out.sessions.find(x => x.id === 'exec-a')?.model).toBe('wb-proxy/minimax-m3.1-flash')
+  })
+
+  it('换模型：master_set_model 只改那个成员，并记一条 session/model 事件', async () => {
+    await tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'minimax-m3.1-flash' })
+    const out = await tool(s.core, MASTER_ID, 'master_set_model')({ name: 'a', model: 'wb-proxy/space-bunny' }) as any
+    expect(out.model).toEqual({ provider: 'wb-proxy', model: 'space-bunny' })
+    expect(out.from).toEqual({ provider: 'wb-proxy', model: 'minimax-m3.1-flash' })
+    const ev = s.store.events({ session: 'exec-a', type: 'session/model' }).at(-1)!
+    expect(JSON.parse(ev.data)).toMatchObject({ via: 'set', to: 'wb-proxy/space-bunny', from: 'wb-proxy/minimax-m3.1-flash' })
   })
 })
 
@@ -92,7 +102,7 @@ describe('成员模型 · 评审补的', () => {
 
   it('只写模型名、但清单里两个 provider 都有这个名字 ⇒ 拒绝，让人写 provider/model', async () => {
     await expect(tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'space-bunny' }))
-      .rejects.toThrow(/有 2 条.*provider\/model/s)
+      .rejects.toThrow(/不止一个.*provider\/model/s)
     expect(s.sport.ensured).not.toContain('exec-a') // 什么都没建（只有 beforeEach 建的总管）
   })
 

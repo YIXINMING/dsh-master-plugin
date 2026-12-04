@@ -9,12 +9,12 @@
 import { forceUnlock, type LockedInfo } from './lock.ts'
 import { checkPost, readLimited, drain, PANEL_LIMITS } from './panel-api.ts'
 
-/** 和 index.ts 里注册的 GET 接口一一对应（g21-lock.test 核对）。我们这条线没有 /models（0.2.5 的模型清单走 master_models 工具）。 */
-export const PANEL_GET_ROUTES = ['state', 'thread', 'sessions', 'projects', 'whoami', 'refs', 'candidates', 'turn', 'turns'].map(p => `/api/dsh-master/${p}`)
+/** 和 index.ts 里注册的 GET 接口一一对应（g21-lock.test 核对）。 */
+export const PANEL_GET_ROUTES = ['state', 'thread', 'sessions', 'models', 'projects', 'whoami', 'refs', 'candidates', 'turn', 'turns'].map(p => `/api/dsh-master/${p}`)
 
 /** 总管会话在正常模式下有的工具（g21-lock.test 和 Core.toolsFor 核对）；降级模式下挂同名的桩。master_report 是成员侧的，不算。 */
 export const MASTER_TOOL_NAMES = [
-  'master_spawn', 'master_models', 'master_dispatch', 'master_send', 'master_sessions', 'master_close', 'master_review',
+  'master_spawn', 'master_models', 'master_set_model', 'master_dispatch', 'master_send', 'master_sessions', 'master_close', 'master_review',
   'master_patrol', 'master_tag', 'master_pause', 'master_doctor', 'master_link', 'master_ask_user', 'master_ask_close', 'master_remind', 'master_reminders', 'master_remind_cancel',
 ]
 

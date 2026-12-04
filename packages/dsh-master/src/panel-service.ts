@@ -4,7 +4,7 @@
  */
 import path from 'node:path'
 import type { Store, TaskRow } from './store.ts'
-import { Core, ToolInputError, TERMINAL_TASK_STATES } from './core.ts'
+import { Core, ToolInputError, TERMINAL_TASK_STATES, routeKey, type CatalogModel } from './core.ts'
 import { filterTasks, viewState, type PanelAction, type PanelView, type ViewMarks } from './panel-api.ts'
 import type { Attribution } from './attrib.ts'
 import { findPaths } from './paths.ts'
@@ -238,7 +238,7 @@ export class PanelService {
       const rd = report ? JSON.parse(report.data) : null
       const closedEv = s.status === 'closed' ? this.store.events({ session: s.id, type: 'session/closed', limit: 1 })[0] : undefined
       const by = closedEv ? JSON.parse(closedEv.data).by : undefined
-      return { id: s.id, role: s.role, title: s.title, purpose: this.store.getMeta(`purpose:${s.id}`) ?? null, cwd: s.cwd, status: s.status, live: this.core.port.status(s.id),
+      return { id: s.id, role: s.role, title: s.title, purpose: this.store.getMeta(`purpose:${s.id}`) ?? null, cwd: s.cwd, status: s.status, live: this.core.port.status(s.id), ...this.core.modelView(s.id),
         closedBy: closedEv ? (by === 'user' ? '你关的' : by === this.core.masterId ? '总管关的' : `${by ?? '?'} 关的`) : null, closedAt: closedEv ? bjtStamp(Date.parse(closedEv.at)) : null,
         open: tasks.filter(t => t.owner === s.id && !TERMINAL_TASK_STATES.has(t.state)).map(t => ({ id: t.id, state: t.state, title: t.title })),
         lastReport: report ? { at: bjtStamp(Date.parse(report.at)), line: rd.line, state: rd.state ?? null, task: report.task } : null }
@@ -246,6 +246,21 @@ export class PanelService {
   }
 
   // ---------------- 写 ----------------
+  /**
+   * G20 看板「会话」页的模型下拉：宿主目录里现在能用的模型，授权清单里的排前面、标「总管可挑」。
+   * supported=false（DSH 0.2.1）⇒ 下拉不给选，提示升级。
+   */
+  async modelsView() {
+    const supported = await this.core.port.modelSupported(this.core.masterId)
+    const allowed = await this.core.port.allowedModels()
+    const keys = new Set(allowed.models.map(routeKey))
+    let catalog: CatalogModel[] = []; let error: string | undefined
+    try { catalog = await this.core.port.catalogModels() } catch (e) { error = String((e as Error)?.message ?? e) }
+    const models = catalog.map(c => ({ key: routeKey(c), label: `${c.name ?? c.model}${c.providerName ? ` · ${c.providerName}` : ` · ${c.provider}`}`, allowed: keys.has(routeKey(c)) }))
+      .sort((a, b) => Number(b.allowed) - Number(a.allowed))
+    return { supported, source: allowed.source, models, ...(error ? { error } : {}) }
+  }
+
   async act(a: PanelAction): Promise<Record<string, unknown>> {
     const now = this.clock()
     switch (a.action) {
@@ -278,6 +293,10 @@ export class PanelService {
       }
       case 'confirm_tag': {
         try { return { ok: true, ...this.attrib.confirm(a.session, a.turn, a.task) } }
+        catch (e) { if (e instanceof ToolInputError) throw new PanelError('bad_state', e.message); throw e }
+      }
+      case 'set-model': {
+        try { return { ok: true, ...await this.core.setModelByUser(a.session, a.model) } }
         catch (e) { if (e instanceof ToolInputError) throw new PanelError('bad_state', e.message); throw e }
       }
       case 'focus': {

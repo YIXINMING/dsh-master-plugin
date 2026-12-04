@@ -2,6 +2,35 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.15
+
+把上游 0.2.5（`b78f4de`，我们 PR #2 的评审版）里剩下的模型闭环整块接过来。上一版只拿了「校验与顺序」这几条，
+这版补上「换模型」和「看板上自己换」。
+
+### Added
+- **`master_set_model`**：给已有成员换模型。成员正在跑时下一步就换（这一轮剩下的步骤也用新模型），
+  提示缓存会掉一次，工具会说明；只改这一个会话，不动你的全局默认模型。
+- **授权清单两种来源**：插件配置 `memberModels.allowed`（`[{provider, model, note?}]`，`note` 给总管看，
+  比如「贵，只给验收用」）写了就只用它；不写就用 DSH「设置 → 子智能体 → 模型选择」——先读服务
+  `subagentModelSelection.current()`，读不到再退回读设置表。都没有 ⇒ 总管不能挑，成员都用 DSH 默认模型。
+- **`master_models` 带来源和可用性**：返回 `{ source, models }`，每条带目录里的显示名、配置里的备注、
+  `available`（宿主目录里现在有没有：提供方删了 / key 失效就是 false）；清单空时给一句 `hint` 指路。
+- **看板「会话」能换模型**：会话卡片多一行「模型：…」，显示宿主里**实际**用的模型（你在会话里手动换过也准；
+  会话没加载就显示上次指定的并注明）；下拉列宿主目录里现在能用的全部模型、授权清单里的排前面，
+  你的选择不受清单限制。新增 `GET /api/dsh-master/models` 与 `set-model` 看板动作。
+- 每次换模型都记 `session/model` 事件（谁、从哪个到哪个、是派活 / 工具 / 看板改的）。
+
+### Changed
+- **选之间先核宿主目录**：模型必须在宿主目录里现在能用（只认可路由的提供方），否则当场拒，
+  不会等成员下一个请求才失败。
+- 花名册（`master_sessions` / 看板）里的 `model` 从 `{ provider, model }` 对象改成 `provider/model` 字符串，
+  并多一个 `modelLive`（false = 会话没加载，显示的是上次指定的）。`sessions()` 同此。
+
+### Notes
+- 上游那份 `e2e/g19-model.e2e.test.ts`（三版本矩阵 + 宿主真值三证据）没有一起接：它要按 DSH 版本切 PATH、
+  还要真的勾选子智能体模型，代价比收益大。等价覆盖放在 `test/model-choice.test.ts`、`test/panel.test.ts`（G20 块）
+  与 `dsh-port-model` 的调用顺序断言里。
+
 ## 0.2.14
 
 接着接上游 0.2.5 的评审补丁（`b78f4de`）：这些是 PR #2 合入时被挑出来的问题，我们这条线一条都没吃到。
