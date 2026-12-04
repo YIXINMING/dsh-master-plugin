@@ -2,6 +2,32 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.14
+
+接着接上游 0.2.5 的评审补丁（`b78f4de`）：这些是 PR #2 合入时被挑出来的问题，我们这条线一条都没吃到。
+下面五条都是「单测全绿、真机上才露」或者纯粹说错话的地方。
+
+### Fixed
+- **工具输出过一遍 JSON**（`toolOutput`）：宿主要求「无损 JSON」，对象里带 `undefined` 的字段会被拒
+  （`INVALID_TOOL_OUTPUT: value is not lossless JSON`）。`master_models` 在 0.2.1-rc.5 / 0.2.2-rc.4 / 0.2.2-rc.5
+  上全挂在这——模型没有 description 时就带个 `undefined`。现在统一在出口处去掉 `undefined`、数组里的变 `null`，
+  覆盖所有工具，不是只补一个。`toEqual` 放过 `undefined` 属性，所以新用例用 `toStrictEqual`。
+- **建会话时先落权限、再选模型**：0.2.1 没有 `agent.model`，选模型会抛；原来顺序反了会让成员
+  「既没模型、沙箱预设也丢了」。现在 presets → approval → model。
+- **`master_spawn` 带 model 时先校验再动手**：宿主不支持单会话选模型（0.2.1）、清单外的模型、
+  只写模型名但清单里两个 provider 同名——这三种都在建任何东西之前拒，不再留下「花名册记了模型、
+  成员实际跑默认模型、事件也写了」的半成品。同名歧义也不再静默取第一个，要求写 `provider/model`。
+- **巡检不再对同一件事叫两次**：任务上还挂着没答的「等你定」时，总管是在等你拍板，不是忘了验收，
+  这时不报「就绪等验收太久」（答完立刻恢复；「等你定」本身照旧报）。
+
+### Changed
+- **`sessionModel` 不再改你的全局默认模型**（DSH 0.2.2 起）：改走 `agent.model.select`，只影响那个会话。
+  0.2.1 没有这个能力，仍走 `selectModel`（会顺带改默认，README 已知问题里写明）。
+- 文案更正：不写 `model` 时成员用的是 **DSH 的默认模型**，不是「跟随总管现在用的那个」；守则里也补了
+  「默认就用默认模型，只有活明显需要时才挑」。
+- 报错指引不再让人去配一个不存在的配置键（原来是 `modelCatalog`），改成真实的两个位置：
+  设置 → 子智能体 → 模型选择，或插件配置 `memberModels.allowed`。
+
 ## 0.2.13
 
 接了上游 `fb33f9a` + `5cb499b`（0.2.6，对应公开库 [issue #1](https://github.com/ZhuFrank/dsh-master-plugin/issues/1)）。

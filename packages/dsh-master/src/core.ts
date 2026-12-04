@@ -71,6 +71,8 @@ export interface SessionPort {
   applyPreset?(id: string, preset: string, approval?: ApprovalPolicy | undefined): Promise<void>
   /** 宿主授权可挑的模型（设置 → 子智能体 → 模型选择里勾的那些）。没授权就空数组。 */
   allowedModels(): Promise<ModelChoice[]>
+  /** 宿主能不能只给一个会话选模型、不改全局默认（DSH 0.2.2 起有 agent.model）。拿 probe 这个会话的 Agent 看。 */
+  modelSupported?(probeSessionId: string): Promise<boolean>
   status(id: string): LiveStatus
   lastAssistantText(id: string): Promise<string | undefined>
 }
@@ -274,7 +276,7 @@ export class Core {
   // ---------------- 总管工具 ----------------
   private masterTools(): ToolSpec[] {
     return [
-      { name: 'master_spawn', description: `新建（或确认已存在）一个执行会话，加入花名册。会话 ID 为 ${this.memberPrefix}<name>，永久不变；之后派活即唤醒。${this.opts.projectRoot ? `工作目录固定是项目根 ${this.opts.projectRoot}。` : ''}可选 model 给这个成员指定模型（只能挑宿主授权清单里的，见 master_models）；不写就跟随总管。`,
+      { name: 'master_spawn', description: `新建（或确认已存在）一个执行会话，加入花名册。会话 ID 为 ${this.memberPrefix}<name>，永久不变；之后派活即唤醒。${this.opts.projectRoot ? `工作目录固定是项目根 ${this.opts.projectRoot}。` : ''}可选 model 给这个成员指定模型（只能挑宿主授权清单里的，见 master_models）；不写就用 DSH 的默认模型（不是跟随总管现在用的那个）。`,
         parameters: this.opts.projectRoot
           ? schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 docs、ui'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）'), model: S('这个成员用哪个模型（授权清单里的，如 wb-proxy/space-bunny；可选）') }, ['name', 'title'])
           : schema({ name: S('小写字母开头，只含小写字母、数字、连字符，如 3d、temp'), cwd: S('执行会话的工作目录（绝对路径，必须存在）'), title: S('显示名'), purpose: S('负责什么（一句话，看板「会话」里显示；可选）'), handbook: S('专题手册路径（可选）'), model: S('这个成员用哪个模型（授权清单里的，如 wb-proxy/space-bunny；可选）') }, ['name', 'cwd', 'title']),
@@ -438,14 +440,20 @@ export class Core {
   /**
    * 把总管给的 model 解析成一条被授权的路由。
    * 只认宿主授权清单里的（设置 → 子智能体 → 模型选择里勾的那些）；没授权就不给挑。
+   * 校验全部前移到副作用之前：不支持的宿主、清单外的模型、名字有歧义，都在建任何东西之前拒。
    */
   private async resolveModel(raw: string | undefined): Promise<AllowedRoute | undefined> {
-    if (raw === undefined) return undefined
+    if (raw === undefined || raw === '') return undefined
+    if (this.port.modelSupported && !(await this.port.modelSupported(this.masterId))) {
+      throw new ToolInputError('这个 DSH 版本不支持只给一个会话选模型（没有 agent.model，DSH 0.2.1）。要看成员模型、换模型，请升级到 DSH 0.2.2 或更新版本；现在不写 model 也能派活，成员会用 DSH 的默认模型。')
+    }
     const allowed = await this.port.allowedModels()
-    if (!allowed.length) throw new ToolInputError('宿主没有授权可挑的模型：去设置 → 子智能体 → 模型选择里勾几个（或在插件配置里写 modelCatalog）。现在不能给成员指定模型。')
-    const hit = allowed.find(c => c.model === raw || `${c.provider}/${c.model}` === raw)
-    if (!hit) throw new ToolInputError(`模型 ${raw} 不在授权清单里。可选：${allowed.map(c => `${c.provider}/${c.model}`).join('、')}`)
-    return { provider: hit.provider, model: hit.model }
+    if (!allowed.length) throw new ToolInputError('宿主没有授权可挑的模型：去设置 → 子智能体 → 模型选择里勾几个（要按「贵的只给验收用」这类策略约束总管，再在插件配置 memberModels.allowed 里写）。现在不能给成员指定模型。')
+    const exact = allowed.filter(c => `${c.provider}/${c.model}` === raw)
+    const hits = exact.length ? exact : allowed.filter(c => c.model === raw)
+    if (!hits.length) throw new ToolInputError(`模型 ${raw} 不在授权清单里。可选：${allowed.map(c => `${c.provider}/${c.model}`).join('、')}`)
+    if (hits.length > 1) throw new ToolInputError(`模型名 ${raw} 在授权清单里有 ${hits.length} 条（${hits.map(c => `${c.provider}/${c.model}`).join('、')}）：请写成 provider/model 指定是哪一个`)
+    return { provider: hits[0]!.provider, model: hits[0]!.model }
   }
 
   async dispatch(a: Record<string, unknown>, caller: string) {    const task = str(a, 'task', { required: true, pattern: TASK_ID, hint: '重任务 T005，轻任务 L1103-1' })!

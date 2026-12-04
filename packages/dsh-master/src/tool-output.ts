@@ -4,5 +4,8 @@
  * 这里兜底：对象原样返回，别的包成 { result }。
  */
 export function toolOutput(v: unknown): Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : { result: v ?? null }
+  const o = v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : { result: v ?? null }
+  // G20：宿主还要求输出是「无损 JSON」：对象里带 undefined 的字段会被拒（INVALID_TOOL_OUTPUT: value is not lossless JSON，
+  // PR #2 的 master_models 在三个宿主版本上都栽在这）⇒ 过一遍 JSON，undefined 字段去掉、数组里的 undefined 变 null
+  return JSON.parse(JSON.stringify(o)) as Record<string, unknown>
 }

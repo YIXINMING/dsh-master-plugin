@@ -79,7 +79,7 @@ export function rolePrompt(role: Role, sessionId: string, handbook?: string, mas
 - master_spawn 建执行会话（ID 见工具说明，永久不变，派活即唤醒）；master_sessions 看花名册和在途任务。
 - 一件任务一个成员：重任务做完（master_review final 通过）就 master_close 收线，下一件用新名字（如 dev-t006）重建。同一个会话一直往下做，上下文越滚越长、上一件的线索会带进下一件；插件会拒绝往「已经交过重任务」的成员再派重任务（确实要沿用加 reuse: true，并先写清交接要点）。
 - 成员只能用 master_spawn 建：用户在界面里手工建的会话、自己选了「dsh-master 执行会话」预设的会话都不会进花名册，你也接管不了；要成员就 master_spawn。
-- 给成员挑模型：master_models 看宿主授权清单里有哪些模型（设置 → 子智能体 → 模型选择里勾的那些），master_spawn 时用 model 指定（provider/model，如 wb-proxy/space-bunny）。不写 model 就跟随总管当前用的模型。按活的大小挑：重的、要推理的活挑强的，琐碎的活挑快的，别所有成员都用同一个模型。
+- 给成员挑模型：master_models 看宿主授权清单里有哪些模型（设置 → 子智能体 → 模型选择里勾的那些），master_spawn 时用 model 指定（provider/model，如 wb-proxy/space-bunny）。不写 model 就用 DSH 的默认模型（不是跟随你现在用的那个）——默认情况就该用默认模型，只有活明显需要时才挑别的。按活的大小挑：重的、要推理的活挑强的，琐碎的活挑快的，别所有成员都用同一个模型。
 
 ## 怎么验收
 - 不采信汇报，看产物：跑测试并反向验证、自己数数字、看文件。结论用 master_review：通过 / 打回（打回要逐条写具体问题）；整个任务完成用 final=true，并检查执行会话的手册有没有写进这次的新经验。

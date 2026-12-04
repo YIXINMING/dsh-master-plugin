@@ -38,6 +38,8 @@ export class FakeSessionPort implements SessionPort {
   lastText = new Map<string, string>()
   /** 宿主授权可挑的模型（设置 → 子智能体 → 模型选择）。 */
   models: ModelChoice[] = []
+  /** 宿主支不支持只给一个会话选模型（DSH 0.2.1 没有 agent.model ⇒ false）。 */
+  supported = true
   /** ensureSession 收到的 model（每个会话一次）。 */
   chosen = new Map<string, AllowedRoute | undefined>()
   /** ensureSession 收到的权限预设。 */
@@ -54,6 +56,7 @@ export class FakeSessionPort implements SessionPort {
     if (!this.live.has(input.id)) this.live.set(input.id, 'idle')
   }
   async applyPreset(id: string, preset: string, approval?: string | undefined): Promise<void> { this.applied.push({ id, preset, approval }) }  async allowedModels(): Promise<ModelChoice[]> { return this.models }
+  async modelSupported(): Promise<boolean> { return this.supported }
   status(id: string): LiveStatus { return this.live.get(id) ?? 'cold' }
   async lastAssistantText(id: string) { return this.lastText.get(id) }
 }

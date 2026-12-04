@@ -50,9 +50,12 @@ export class Patrol {
     // 待验收没人管：成员报「就绪」后停了，总管一直没验收 ⇒ 任务一直卡在待验收。
     // 上面的 stalled 看的是「多久没回报」，成员报完就停 ⇒ 一直在回报、永远不stalled，漏掉这一类。
     const reviewStall = this.opts.reviewStallMs ?? 45 * 60_000
+    // 这件任务上还有没答的「等你定」⇒ 总管是在等你拍板，不是忘了验收，别当成停滞去叫醒他（答完立刻恢复报警）
+    const openAskTasks = new Set(this.store.openAsks().map(a => a.task))
     if (reviewStall > 0) for (const t of this.store.listTasks().filter(x => x.state === '待验收')) {
       const since = Date.parse(t.updated_at) || 0
       if (!since || now - since < reviewStall) continue
+      if (openAskTasks.has(t.id)) continue
       const reported = this.store.events({ task: t.id, type: 'task/report' }).at(-1)
       const reviewed = this.store.events({ task: t.id, type: 'task/reviewed' }).at(-1)
       // 回报之后没有验收记录（或验收更早）⇒ 没人处理这份就绪

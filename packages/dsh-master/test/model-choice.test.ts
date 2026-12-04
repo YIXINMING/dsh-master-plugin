@@ -76,3 +76,44 @@ describe('成员模型 · 总管自己挑', () => {
     expect(out.sessions.find(x => x.id === 'exec-a')?.model).toEqual({ provider: 'wb-proxy', model: 'minimax-m3.1-flash' })
   })
 })
+
+// PR #2 评审补的三条：歧义不静默取第一个、不支持的宿主别留半成品、指引别指向不存在的配置键。
+describe('成员模型 · 评审补的', () => {
+  let s: ReturnType<typeof setup>
+  beforeEach(async () => {
+    s = setup()
+    await s.core.ensureMaster(tmpdir('mcwd2'))
+    s.sport.models = [
+      { provider: 'wb-proxy', model: 'space-bunny' },
+      { provider: 'other-relay', model: 'space-bunny' }, // 同名，两个 provider
+      { provider: 'wb-proxy', model: 'minimax-m3.1-flash' },
+    ]
+  })
+
+  it('只写模型名、但清单里两个 provider 都有这个名字 ⇒ 拒绝，让人写 provider/model', async () => {
+    await expect(tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'space-bunny' }))
+      .rejects.toThrow(/有 2 条.*provider\/model/s)
+    expect(s.sport.ensured).not.toContain('exec-a') // 什么都没建（只有 beforeEach 建的总管）
+  })
+
+  it('写全 provider/model 就能选（同名不再歧义）', async () => {
+    await tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'other-relay/space-bunny' })
+    expect(s.sport.chosen.get('exec-a')).toEqual({ provider: 'other-relay', model: 'space-bunny' })
+  })
+
+  it('宿主不支持只给一个会话选模型（0.2.1）⇒ 建任何东西之前就拒，不留半成品', async () => {
+    s.sport.supported = false
+    await expect(tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'wb-proxy/minimax-m3.1-flash' }))
+      .rejects.toThrow(/不支持只给一个会话选模型.*0\.2\.2/s)
+    expect(s.sport.ensured).not.toContain('exec-a')
+    expect(s.store.getSession('exec-a')).toBeUndefined() // 花名册里也没有
+  })
+
+  it('清单空的指引写真实的配置位置，不提不存在的 modelCatalog', async () => {
+    s.sport.models = []
+    const err = await tool(s.core, MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir('a'), title: 'A', model: 'x' }).catch(e => String(e.message))
+    expect(err).toContain('子智能体')
+    expect(err).toContain('memberModels.allowed')
+    expect(err).not.toContain('modelCatalog')
+  })
+})

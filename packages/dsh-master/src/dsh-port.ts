@@ -89,24 +89,42 @@ export class DshPorts implements DeliveryPort, SessionPort, PanelPort {
 
   async ensureSession(input: { id: string; cwd: string; title: string; role: Role; preset?: string | undefined; model?: AllowedRoute | undefined; approval?: ApprovalPolicy | undefined }): Promise<void> {
     let r = await this.ctx.sessionController.resolveAgent(input.id)
+    let created = false
     if ('error' in r) {
       if (r.error?.code !== 'session/not-found') throw new Error(`resolveAgent(${input.id}): ${r.error?.code}`)
       const ws = await this.ctx.workspaceRegistry.create(input.cwd)
       await this.ctx.sessionController.create({ sessionId: input.id, workspaceId: ws.id, agentPreset: PRESET_IDS[input.role] })
       r = await this.ctx.sessionController.resolveAgent(input.id)
       if ('error' in r) throw new Error(`创建后仍找不到会话 ${input.id}: ${r.error?.code}`)
-      if (this.opts.sessionModel) await this.ctx.sessionController.selectModel({ sessionId: input.id, ...this.opts.sessionModel })
       await this.ctx.sessionController.rename({ sessionId: input.id, title: input.title })
+      created = true
+    }
+    // 权限（预设 + 审批）先落地，再选模型：0.2.1 上选模型会抛，
+    // 顺序反了就会留下「成员既没模型、也没沙箱预设」的半成品（G19-2 必改 2）。
+    this.applyPermission(r.agent, input.preset ?? this.opts.permissionPreset, input.approval)
+    // 插件配置的 sessionModel（旧配置，所有新会话一个模型）：0.2.2 起走 agent.model.select，
+    // 只改这个会话、不再把用户的全局默认模型一起换掉；0.2.1 没有 agent.model，只能照旧（README 已知问题）。
+    if (created && this.opts.sessionModel && !input.model) {
+      if (typeof r.agent.model?.select === 'function') { r.agent.model.select({ ...this.opts.sessionModel }); await this.ctx.sessionPersistence?.flush?.() }
+      else await this.ctx.sessionController.selectModel({ sessionId: input.id, ...this.opts.sessionModel })
     }
     // 成员自己选的模型（总管派活时定的）优先于插件的全局 sessionModel。
     // 用 agent.model.select 而不是 sessionController.selectModel：后者还会把选择存成
     // 全局默认模型（agentDefaultModel.saveSelection），每派一个成员就会改掉用户的默认。
     if (input.model) {
       const agent = r.agent
+      if (typeof agent.model?.select !== 'function') throw new Error('这个 DSH 版本不支持只给一个会话选模型（没有 agent.model）')
       agent.model.select({ provider: input.model.provider, model: input.model.model })
       await this.ctx.sessionPersistence?.flush?.()
     }
-    this.applyPermission(r.agent, input.preset ?? this.opts.permissionPreset, input.approval)
+  }
+
+  /** 宿主能不能只给一个会话选模型、不改全局默认（0.2.2 起有 agent.model）。 */
+  async modelSupported(probeSessionId: string): Promise<boolean> {
+    try {
+      const r = await this.ctx.sessionController.resolveAgent(probeSessionId)
+      return !('error' in r) && typeof r.agent?.model?.select === 'function'
+    } catch { return false }
   }
 
   /**

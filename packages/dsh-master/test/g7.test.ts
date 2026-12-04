@@ -24,9 +24,11 @@ const tool = (core: Core, caller: string, name: string) => {
 }
 
 describe('G7 ⑥ 工具返回值', () => {
-  it('toolOutput：对象原样；数组、字符串、空值包成对象', () => {
+  it('toolOutput：对象照旧是对象（G20 起过一遍 JSON，所以是新对象、不是同一个引用）；数组、字符串、空值包成对象', () => {
     const o = { a: 1 }
-    expect(toolOutput(o)).toBe(o)
+    // 曾经断言 toBe(o)（同一个引用）。G20 为了去掉 undefined 字段改成 JSON 往返，引用不再相同，语义不变。
+    expect(toolOutput(o)).toStrictEqual(o)
+    expect(toolOutput(o)).not.toBe(o)
     expect(toolOutput([1, 2])).toEqual({ result: [1, 2] })
     expect(toolOutput('x')).toEqual({ result: 'x' })
     expect(toolOutput(undefined)).toEqual({ result: null })

@@ -166,3 +166,40 @@ describe('③ 守卫的路径段名规则不误拦同名目录', () => {
     expect(pdecide(`cat '${phome}/.dsh/profiles/desktop/node_modules/dsh-master/lib/index.js'`, 'bash')).toBeUndefined()
   })
 })
+
+// ④（PR #2 评审）：任务上挂着没答的「等你定」时，总管是在等你拍板、不是忘了验收——
+// 这时报「就绪等验收太久」等于白叫醒他一次，同一件事叫两次。
+describe('④ 有未答的「等你定」就不报「等验收太久」', () => {
+  const dispatchReady = async (s: ReturnType<typeof setupMem>, task: string) => {
+    await s.core.ensureMaster(tmpdir(`mcwd-${task}`))
+    await s.tool(MASTER_ID, 'task_spec_write')(SPEC(task, [{ id: 'G1', title: '第一步' }]))
+    await s.tool(MASTER_ID, 'master_spawn')({ name: 'a', cwd: tmpdir(`a-${task}`), title: 'A' })
+    await s.tool(MASTER_ID, 'master_dispatch')({ task, kind: 'heavy', title: '大活', to: 'exec-a', gate: 'G1', text: '做', expected: '1 小时', output: '/tmp/out', resume: 'r' })
+    await s.tool('exec-a', 'master_report')({ task, state: '就绪', gate: 'G1', action: '做完了', body: '产物在 /tmp/out' })
+  }
+  const patrolOf = (s: ReturnType<typeof setupMem>) => new Patrol(s.store, s.core, undefined, s.clock, { stallMs: 2 * 3600_000, longRunMs: 3600_000, reviewStallMs: 45 * 60_000 })
+
+  it('挂着等你定 ⇒ 不报 await-review；答完 ⇒ 恢复报警', async () => {
+    const s = setupMem('fixpatrol3')
+    await dispatchReady(s, 'T004')
+    expect(s.store.getTask('T004')!.state).toBe('待验收')
+    const askId = s.store.addAsk({ task: 'T004', question: '选哪个', options: ['A', 'B'], at: s.clock() ? new Date(s.clock()).toISOString() : new Date().toISOString() })
+    const patrol = patrolOf(s)
+    s.clock.advance(46 * 60_000)
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T004'))).toBe(false)
+    // 等你定本身照旧报（不是把它一起吞掉）
+    expect(patrol.findings().some(f => f.key === `ask:${askId}`)).toBe(true)
+    // 答掉这一问 ⇒ 恢复「等验收太久」
+    s.store.answerAsk(askId, 'A', new Date(s.clock()).toISOString())
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T004'))).toBe(true)
+  })
+
+  it('挂在别的任务上的「等你定」不影响这件（各报各的）', async () => {
+    const s = setupMem('fixpatrol4')
+    await dispatchReady(s, 'T005')
+    s.store.addAsk({ task: 'T00x', question: '别的事', options: [], at: new Date(s.clock()).toISOString() })
+    const patrol = patrolOf(s)
+    s.clock.advance(46 * 60_000)
+    expect(patrol.findings().some(f => f.key.startsWith('await-review:T005'))).toBe(true)
+  })
+})
