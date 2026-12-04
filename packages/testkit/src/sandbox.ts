@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { startMockLlm, type MockLlm } from './mock-llm.ts'
 import { assertOutsideRepos } from './guard.ts'
 
@@ -148,9 +148,12 @@ export async function createSandbox(opts: SandboxOptions): Promise<Sandbox> {
       const c = child
       if (!c?.pid) return
       const exited = new Promise<void>(r => c.once('exit', () => r()))
-      c.kill(signal)
+      // Windows：spawn 带 shell ⇒ c 是 cmd.exe，kill 只杀壳，node 会留下来继续占端口，
+      // 下一个 start() 起不来却被上一个宿主答成「就绪」。整棵进程树一起杀掉。
+      if (process.platform === 'win32') { try { execFileSync('taskkill', ['/PID', String(c.pid), '/T', '/F'], { stdio: 'ignore' }) } catch {} }
+      else c.kill(signal)
       await Promise.race([exited, sleep(15_000)])
-      if (child === c && c.exitCode === null) { c.kill('SIGKILL'); await Promise.race([exited, sleep(5_000)]) }
+      if (child === c && c.exitCode === null) { try { c.kill('SIGKILL') } catch {} ; await Promise.race([exited, sleep(5_000)]) }
       child = undefined
     },
     async restart() { await sb.stop(); await sb.start() },

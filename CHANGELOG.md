@@ -2,6 +2,37 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.13
+
+接了上游 `fb33f9a` + `5cb499b`（0.2.6，对应公开库 [issue #1](https://github.com/ZhuFrank/dsh-master-plugin/issues/1)）。
+我们这条线的 `lock.ts` 和上游修复前逐字节相同，所以那个「崩一次就永久起不来」的锁死在我们这里一样成立。
+
+### Fixed
+- **崩溃 / 强杀 / 断电之后不会再被一个复用来的 pid 永久挡住**：旧锁只问「这个 pid 还活着吗」，
+  于是 DSH 没走正常停机时留在盘上的 `.lock`，只要那个号码被任何进程（Windows 上还常是杀不掉的系统进程）
+  用上，`apply()` 就在取锁那一步抛错 —— 后面的单元表、看板路由、工具注册全不执行：`master_*` 全成了
+  unknown tool，看板不出现，原因只有宿主日志里一行。
+  现在锁里多记持锁进程的启动时刻和开机时刻，冲突时核「占着这个 pid 的是不是当初写锁的那个进程」：
+  进程已死 / 锁写在本次开机之前（60 秒宽限，不必起子进程）/ 启动时间对不上 ⇒ 判陈旧并接管；
+  查不到启动时间 ⇒ **不接管**（宁可锁住，也不让两个宿主同写一个库）；0.2.4 / 0.2.5 写的旧锁按
+  「启动晚于写锁时间的进程不可能是持锁者」判，**升级后不用手删 `.lock`**。接管记 `state/lock-takeover` 事件。
+- 删锁改成 CAS：只删刚才判过的那一把（`pid + at` 都一致），不会删掉别的 DSH 刚写上的新锁。
+
+### Changed
+- **状态目录真被占着时，插件不再静默消失，而是降级启动把原因说清楚**：看板 GET 接口一律 503 +
+  `code: state-locked`（带锁文件、持锁 pid、启动时刻、判定原因），总管会话照样挂上 `master_*`，
+  调用时回同一段说明（不再是 unknown tool），看板横幅上给一个要二次确认的「接管」按钮
+  —— 只删它展示给你的那把锁，然后让宿主按当前配置重新加载插件。入口页同样拦下，不再把人带进死胡同。
+
+### Notes
+- 降级模式的两张清单（面板 GET 路由、总管工具名）按我们自己这条线重算：我们没有 `/api/dsh-master/models`
+  和 `master_set_model`（模型清单走 `master_models` 工具）。`g21-lock.test` 会核对两张清单和真实注册对得上，
+  以后加路由忘了在降级模式里补 503 会直接红。
+- 测试：`test/g21-lock.test.ts`（陈旧判定 10 条规则 + 真进程 4 条 + 降级模式 4 条 + 清单对齐 2 条）、
+  `e2e/g21-lock.e2e.test.ts`（真机：强杀后自动接管；真被占着时 503 / 横幅 / 点接管 / 宿主就地重载）。
+- Windows 上的测试沙盒：`spawn` 带 shell 时 `child.kill` 只杀 `cmd.exe`，node 会留下来占端口、
+  下一个 `start()` 起不来却被上一个宿主答成「就绪」。`stop()` 现在整棵进程树一起杀（`taskkill /T /F`）。
+
 ## 0.2.12
 
 缓存修复：记忆不再每轮写进系统提示。此前 `dsh-master-role` 这一个 section 把「守则 + 最近 15 条 devlog +
