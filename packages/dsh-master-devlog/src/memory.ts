@@ -229,8 +229,9 @@ export class MemoryLayer {
   }
 
   // ---------------- 回忆 ----------------
-  /** 只匹配 tag 段（整行 grep 误报随索引增长暴涨）；files 按路径重合匹配。 */
-  recall(q: { term?: string; files?: string[]; session?: string }): { devlog: string[]; decisions: string[]; memories: string[] } {
+  /** 只匹配 tag 段（整行 grep 误报随索引增长暴涨）；files 按路径重合匹配。
+   *  0.2.12：可选 `limit` 只截断返回的 devlog 行数（不传 = 和以前一样全给），命中很多时避免一次把整份索引塞进对话。 */
+  recall(q: { term?: string; files?: string[]; session?: string; limit?: number }): { devlog: string[]; decisions: string[]; memories: string[] } {
     const term = (q.term ?? '').trim().toLowerCase(); const files = (q.files ?? []).map(String)
     if (!term && !files.length) throw new MemoryInputError('term 和 files 至少给一个')
     const rows = this.listDevlog().filter(r =>
@@ -239,8 +240,15 @@ export class MemoryLayer {
     const slugs = new Set(rows.map(r => r.slug))
     const decisions = this.db.all<DecisionRow>('SELECT * FROM decisions ORDER BY seq').filter(d => slugs.has(d.context_slug) || (term && (d.decision + d.reasoning).toLowerCase().includes(term)))
     const memories = this.listMemories().filter(m => J<string[]>(m.links).some(l => slugs.has(l)) || (term && (m.name + m.description).toLowerCase().includes(term)))
-    this.log('recall', { term, files, hits: rows.length }, q.session)
-    return { devlog: rows.map(r => `${this.indexLine(r)}  （${r.file}）`), decisions: decisions.map(d => `#${d.seq} ${d.line}`), memories: memories.map(m => `${m.name}（${m.type}）— ${m.description}  （${m.file}）`) }
+    const limit = typeof q.limit === 'number' && q.limit > 0 ? Math.floor(q.limit) : 0
+    const shown = limit > 0 ? rows.slice(0, limit) : rows
+    const hidden = rows.length - shown.length
+    this.log('recall', { term, files, hits: rows.length, shown: shown.length }, q.session)
+    return {
+      devlog: [...shown.map(r => `${this.indexLine(r)}  （${r.file}）`), ...(hidden > 0 ? [`…还有 ${hidden} 条未显示（把 limit 调大，或用更具体的 term 再查）`] : [])],
+      decisions: decisions.map(d => `#${d.seq} ${d.line}`),
+      memories: memories.map(m => `${m.name}（${m.type}）— ${m.description}  （${m.file}）`),
+    }
   }
   memorySearch(term: string): string[] {
     const t = (term ?? '').trim().toLowerCase()
@@ -322,6 +330,30 @@ export class MemoryLayer {
     const text = parts.join('\n\n')
     const max = opts.maxChars ?? 6000
     return text.length > max ? text.slice(0, max - 20) + '\n…（截断）' : text
+  }
+
+  /** 最近一条 devlog 的写入时间（毫秒）；没有条目返回 0。给「增量简报」记游标用。 */
+  latestDevlogMs(): number {
+    const rows = this.listDevlog()
+    return rows.length ? (rows[0]!.at_ms ?? 0) : 0
+  }
+
+  /**
+   * 0.2.12：增量摘要——只讲「自 sinceMs 以来新增的」条目。
+   * 供每轮把新记忆追加在对话**末尾**用：前缀一个字节都不动，缓存照常命中。
+   * 没有新增就返回空串，调用方据此决定这一轮要不要多插一条消息。
+   */
+  deltaSummary(sinceMs: number, opts: { max?: number } = {}): string {
+    if (!(sinceMs > 0)) return ''
+    const fresh = this.listDevlog().filter(r => (r.at_ms ?? 0) > sinceMs)
+    if (!fresh.length) return ''
+    const max = opts.max ?? 10
+    const shown = fresh.slice(0, max)
+    return [
+      '## 记忆增量（自上次简报以来新增；完整内容用 devlog_recall / memory_search 查）',
+      ...shown.map(r => `- [${bjtStamp(r.at_ms)}] ${r.slug} — ${r.hook.slice(0, 80)}`),
+      ...(fresh.length > shown.length ? [`…还有 ${fresh.length - shown.length} 条未显示（devlog_recall 查）`] : []),
+    ].join('\n')
   }
 
   // ---------------- 核对 ----------------

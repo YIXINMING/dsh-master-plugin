@@ -199,6 +199,9 @@ export class Core {
   get memberPrefix(): string { return this.opts.memberPrefix ?? EXEC_PREFIX }
   private readonly timers = new Set<() => void>()
   private readonly timer: (fn: () => void, ms: number) => () => void
+  /** 叫法表的渲染缓存：只有「未结任务 + 它们的叫法」这份签名变了才重算。
+   *  守则段每一轮都会被宿主重新取一遍，同状态必须给同一份字节，否则系统提示整段改写、前缀缓存全部作废。 */
+  private aliasCache: { sig: string; text: string } | null = null
 
   constructor(readonly store: Store, readonly delivery: Delivery, readonly port: SessionPort, readonly clock: Clock, readonly opts: CoreOptions) {
     this.timer = opts.timer ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t) })
@@ -653,12 +656,30 @@ export class Core {
     }
     return out
   }
-  /** G14 审稿 SHOULD 7 ⑩：守则里的叫法对照表（只列没结的、有叫法的任务；一件都没有 ⇒ 空串，不占守则）。 */
+  /** G14 审稿 SHOULD 7 ⑩：守则里的叫法对照表（只列没结的、有叫法的任务；一件都没有 ⇒ 空串，不占守则）。
+   *  0.2.12（缓存友好）：按任务编号稳定排序 + 结果缓存。以前行序跟着 store 的返回顺序走，
+   *  任务状态一换整段重排，系统提示就跟着变一次；现在只要「未结任务 + 叫法」没变就返回同一份字节。 */
   aliasTable(): string {
-    const rows = this.store.listTasks().filter(t => !TERMINAL_TASK_STATES.has(t.state)).map(t => ({ t, a: this.aliasOf(t.id) })).filter(x => x.a)
+    const rows = this.aliasRows()
     if (!rows.length) return ''
-    return ['## 叫法对照（用户给任务起的名字）', '用户说这些名字就是指对应的任务；跟用户说任务时写成「叫法（编号）」，命令和工具参数里只写编号。',
+    const sig = this.aliasSignature()
+    if (this.aliasCache !== null && this.aliasCache.sig === sig) return this.aliasCache.text
+    const text = ['## 叫法对照（用户给任务起的名字）', '用户说这些名字就是指对应的任务；跟用户说任务时写成「叫法（编号）」，命令和工具参数里只写编号。',
       ...rows.map(x => `- 「${x.a}」= ${x.t.id}（${x.t.title}）`)].join('\n')
+    this.aliasCache = { sig, text }
+    return text
+  }
+
+  /** 未结且有叫法的任务，按任务编号稳定排序（渲染与签名都从这里取，保证同状态字节一致）。 */
+  private aliasRows() {
+    return this.store.listTasks().filter(t => !TERMINAL_TASK_STATES.has(t.state)).map(t => ({ t, a: this.aliasOf(t.id) })).filter(x => x.a)
+      .sort((x, y) => (x.t.id < y.t.id ? -1 : x.t.id > y.t.id ? 1 : 0))
+  }
+
+  /** 0.2.12：叫法表的现状签名（只算签名不渲染）。增量简报据此判断要不要在末尾重发一次叫法。 */
+  aliasSignature(): string {
+    return this.store.listTasks().filter(t => !TERMINAL_TASK_STATES.has(t.state)).map(t => ({ id: t.id, a: this.aliasOf(t.id) })).filter(x => x.a)
+      .map(x => `${x.id}\u0000${x.a}`).sort().join('\u0001')
   }
 
   /** G14 审稿 SHOULD 7 ⑩：用户的话里出现叫法（含改名前的旧叫法）⇒ 第一次出现的后面加「（= 编号）」。

@@ -13,6 +13,8 @@ import { createSandbox, type Sandbox, E2E_WORK, E2E_SANDBOX } from '@dsh-master/
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const call = (tool: string, args: unknown) => `CALL ${tool} ${JSON.stringify(args)}`
+/** 沙盒在 Windows 上装的是 pwsh（插件按平台关 bash），这里跟着平台选 shell，命令本身两边都认。 */
+const SH = process.platform === 'win32' ? 'pwsh' : 'bash'
 let sb: Sandbox | undefined
 afterAll(async () => { await sb?.dispose() })
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -81,7 +83,7 @@ it('G3：记忆层 + 自动推送回忆 + 守卫绕过修复 + 静默巡检 + �
   const n1 = (await toolResults('exec-worker')).length
   await prompt('exec-worker', call('write', { file_path: appFile, content: 'PORT = 8090\n' }))
   await s.waitFor('第二次写成功', () => fs.existsSync(appFile))
-  await prompt('exec-worker', call('bash', { command: `echo "# note" >> ${appFile}`, description: 'append', timeoutMs: 5000 }))
+  await prompt('exec-worker', call(SH, { command: `echo "# note" >> ${appFile}`, description: 'append', timeoutMs: 5000 }))
   await s.waitFor('追加成功', () => fs.readFileSync(appFile, 'utf8').includes('# note'))
   expect((await toolResults('exec-worker')).slice(n1).filter(d => d.includes('前情提醒'))).toHaveLength(0)
   const filePushes = (await state()).events.filter((e: any) => e.type === 'recall/push-file')
@@ -113,14 +115,19 @@ it('G3：记忆层 + 自动推送回忆 + 守卫绕过修复 + 静默巡检 + �
   expect(workerFirstPush).toBeTruthy()
   const recallCalls = reqs().filter(r => 'tool' in r.plan && r.plan.tool.name === 'devlog_recall')
   expect(recallCalls).toHaveLength(0) // 模型从没主动查过
-  expect(topicReq.messages[0]!.text).toContain('记忆层摘要') // ③ 常驻摘要在系统提示里
+  // ③ 0.2.12 起：记忆摘要在「开张快照」这条消息里，系统提示只留守则
+  //    （摘要每轮进系统提示会把整段前缀缓存废掉：写一条 devlog 就要重付全部上下文）
+  const snapMsg = topicReq.messages.find((m: { text: string }) => m.text.startsWith('[dsh-master 记忆快照'))
+  expect(snapMsg).toBeTruthy()
+  expect(snapMsg!.text).toContain('记忆层摘要')
+  expect(topicReq.messages[0]!.text).not.toContain('记忆层摘要')
 
   // 5. 守卫两种绕过（G2 遗留）：变量写法、cwd 在状态目录里相对写
   let n = (await toolResults('exec-worker')).length
-  await prompt('exec-worker', call('bash', { command: 'echo x >> $DSH_HOME/dsh-master/a.md', description: 'var', timeoutMs: 5000 }))
+  await prompt('exec-worker', call(SH, { command: 'echo x >> $DSH_HOME/dsh-master/a.md', description: 'var', timeoutMs: 5000 }))
   expect(await waitToolResult('exec-worker', '守卫', n)).toContain('总管状态目录')
   n = (await toolResults('exec-inner')).length
-  await prompt('exec-inner', call('bash', { command: 'echo x >> a.md', description: 'rel', timeoutMs: 5000 }))
+  await prompt('exec-inner', call(SH, { command: 'echo x >> a.md', description: 'rel', timeoutMs: 5000 }))
   expect(await waitToolResult('exec-inner', '守卫', n)).toContain('工作目录就在状态目录里')
   expect(fs.existsSync(path.join(stateDir, 'a.md'))).toBe(false); expect(fs.existsSync(path.join(docs, 'a.md'))).toBe(false)
 
@@ -154,7 +161,8 @@ it('G3：记忆层 + 自动推送回忆 + 守卫绕过修复 + 静默巡检 + �
   // 9. heavy_run：排队 → 跑完 → 执行会话收到结束消息
   await prompt('exec-worker', call('heavy_run', { label: 'echo', command: 'echo heavy-ok > heavy.txt', min_free_gb: 1 }))
   await s.waitFor('执行会话收到重活结束消息', async () => (await history('exec-worker')).find(e => e.type === 'user/message' && e.text.includes('heavy_run #') && e.text.includes('跑完了')), 30_000)
-  expect(fs.readFileSync(path.join(workerDir, 'heavy.txt'), 'utf8')).toBe('heavy-ok\n')
+  // Windows 的 echo 写的是 CRLF，跨平台比较只认内容（不是行为差异）
+  expect(fs.readFileSync(path.join(workerDir, 'heavy.txt'), 'utf8').trim()).toBe('heavy-ok')
   // G16（Q5）：heavy_run 提交前的守卫带上调用者角色 ⇒ 成员不能借重活读实例日志（里面有登录令牌）
   const before9 = (await toolResults('exec-worker')).length
   await prompt('exec-worker', call('heavy_run', { label: 'peek', command: 'cat "$DSH_HOME/logs/dsh.0.log" > peek.txt', min_free_gb: 1 }))
@@ -169,3 +177,4 @@ it('G3：记忆层 + 自动推送回忆 + 守卫绕过修复 + 静默巡检 + �
   expect(userDshFingerprint()).toEqual(before)
   expect(await userWebStatus()).toBe(webBefore)
 })
+

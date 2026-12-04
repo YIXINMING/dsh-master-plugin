@@ -2,6 +2,33 @@
 
 Earlier versions (0.1.0 – 0.2.3): see the notes on each [GitHub Release](https://github.com/ZhuFrank/dsh-master-plugin/releases).
 
+## 0.2.12
+
+缓存修复：记忆不再每轮写进系统提示。此前 `dsh-master-role` 这一个 section 把「守则 + 最近 15 条 devlog +
+高频 tag + 记忆索引 + 叫法表」现拼，`text()` 每轮重算 —— 写一条 devlog 就把系统提示整段换掉，整份上下文
+（实测 30–70 万 token）的前缀缓存全部作废。实测三天 886 次「整段重付」里 40% 由它引起。
+
+### Changed
+- 系统提示只留守则，**记忆摘要改为「会话开张快照一次 + 每轮把新增条目追加到对话末尾」**：前缀一个字节都不动，
+  缓存照常命中。新增条目为空的那一轮不插消息。
+- `resident.mode`：`frozen`（默认，上面这套）或 `live`（旧行为，排查用）。`resident.briefing: false` 只发快照不发增量。
+- `resident.recent / tags / maxChars`：摘要呈现量，默认不变（15 / 15 / 6000）。
+- `aliasTable()` 行按任务编号稳定排序并按「未结任务 + 叫法」签名缓存：同状态给同一份字节。
+- 读库失败时直接返回上次成功的守则，不再追加「以上守则可能已过期」尾句（那句话每失败一次就改一次系统提示）。
+- `devlog_recall` 新增可选 `limit`（不传 = 与以前一致），截断时补一行说明还剩几条。
+
+### Fixed（端到端在 Windows 上能跑）
+- 测试沙盒的 `node_modules` 链接改用 junction（Windows 普通 symlink 要开发者模式/管理员）。
+- 沙盒启动 `dsh` 在 Windows 上带 `shell`（npm 只给 `.cmd` 垫片，不加 shell 起不来）。
+- 无头 Chrome 路径按平台查找，支持 `CHROME_BIN` 覆盖；找不到时明确报缺什么。
+- 清理钩子对「子进程退出后文件仍被占用」重试，不再把通过的套件标成失败。
+- `g3-memory`：按平台选 shell（`pwsh`/`bash`）、CRLF 内容比较、e2e 根目录建议用短路径
+  （调试接口回读事件有长度截断，路径太长会把断言要看的后段截掉）。
+
+### Docs
+- `docs/记忆与缓存布局方案.md`：实测数据、根因、四层结构（静态守则 / 冻结快照 / 增量简报 / 按需检索）、
+  改动清单与验收方法。
+
 ## 0.2.11
 
 ### Changed

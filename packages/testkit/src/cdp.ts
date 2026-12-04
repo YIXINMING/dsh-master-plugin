@@ -1,5 +1,6 @@
 /** 独立无头 Chrome + 极简 CDP 客户端（测试用；自己的 user-data-dir，测完按 PID 关）。 */
 import fs from 'node:fs'
+import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -21,9 +22,32 @@ export interface CdpPage {
 }
 export interface Chrome { port: number; page(): Promise<CdpPage>; kill(): Promise<void> }
 
+/** 找一个能用的 Chrome：CHROME_BIN > 各平台常见安装位置。找不到直接说清楚。 */
+function chromePath(): string {
+  const fromEnv = process.env.CHROME_BIN
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv
+  const win = process.platform === 'win32'
+  const mac = process.platform === 'darwin'
+  const candidates = mac
+    ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium']
+    : win
+      ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
+        .filter(Boolean).map(base => path.join(base as string, 'Google', 'Chrome', 'Application', 'chrome.exe'))
+        .concat([process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)']]
+          .filter(Boolean).map(base => path.join(base as string, 'Microsoft', 'Edge', 'Application', 'msedge.exe')))
+      : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser']
+  const hit = candidates.find(p => { try { return fs.existsSync(p) } catch { return false } })
+  if (!hit) throw new Error(`找不到可用的 Chrome/Chromium（试过：${candidates.join('、')}）；用 CHROME_BIN 指一个，或装 Chrome`)
+  return hit
+}
+
 export async function launchChrome(opts: { port: number; profileDir: string }): Promise<Chrome> {
   fs.mkdirSync(opts.profileDir, { recursive: true })
-  const proc: ChildProcess = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  // 0.2.12：Chrome 路径按平台找（以前只写死 macOS，Windows/Linux 上端到端起不来）。
+  // 找不到就直说缺什么，不要抛一个看不懂的 ENOENT。CHROME_BIN 可覆盖。
+  const exe = chromePath()
+  const proc: ChildProcess = spawn(exe,
     // G8：关掉组件下载（设备端模型 optimization_guide_model_store 约 41M 等），实测一个用户目录 53M → 2.6M；几个 feature 必须写在同一个 --disable-features 里
     ['--headless=new', '--disable-features=MacAppCodeSignClone,OptimizationGuideModelDownloading,OptimizationHintsFetching,OptimizationTargetPrediction,OptimizationHints',
       '--disable-component-update', '--disable-background-networking', '--disable-gpu-shader-disk-cache',

@@ -81,7 +81,8 @@ export async function createSandbox(opts: SandboxOptions): Promise<Sandbox> {
     names.push(pkg.name)
     const link = path.join(profile, 'node_modules', ...pkg.name.split('/'))
     fs.mkdirSync(path.dirname(link), { recursive: true })
-    fs.symlinkSync(dir, link)
+    // Windows 上普通 symlink 要开发者模式/管理员；目录用 junction 免提权（等同 pnpm 在 Windows 的做法）。
+    fs.symlinkSync(dir, link, process.platform === 'win32' ? 'junction' : 'dir')
   }
   fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-master', private: true,
     dependencies: Object.fromEntries(names.map((n, i) => [n, `link:${opts.plugins[i]}`])),
@@ -125,6 +126,8 @@ export async function createSandbox(opts: SandboxOptions): Promise<Sandbox> {
       const out = fs.openSync(path.join(logDir, `dsh.${starts}.log`), 'a')
       child = spawn('dsh', ['--profile', 'master', '--no-open', '--port', String(port)], {
         cwd: base, stdio: ['ignore', out, out], detached: false,
+        // Windows 上 npm 全局只给 .cmd 垫片，spawn 不加 shell 解析不到（ENOENT）。
+        shell: process.platform === 'win32',
         // G10：去掉 GIT_CONFIG_*。跑测试的 shell 里有 GIT_CONFIG_COUNT/KEY_n/VALUE_n 时，DSH 的 bash 沙盒只把 COUNT 传给命令、
         // KEY/VALUE 不传 ⇒ 沙盒里所有 git 命令报「missing config key GIT_CONFIG_KEY_0」。这是宿主行为，测试不该被开发机环境左右。
         env: { ...withoutGitConfigEnv(process.env), DSH_HOME: home, DSH_AGENTS_HOME: agentsHome, DSHM_MOCK_KEY: 'dummy-not-a-secret', ...opts.envOverride },

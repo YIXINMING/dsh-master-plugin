@@ -75,6 +75,15 @@ export interface Config {
   /** 自动推送回忆：按文件（写前提醒）、按话题（每步开始前）。默认都开。 */
   autoRecall?: { byFile?: boolean; byTopic?: boolean }
   /**
+   * 0.2.12：记忆摘要怎么进上下文。
+   * - `mode: 'frozen'`（默认）：系统提示只留守则（字节恒定），记忆摘要在会话开张时发一次快照，
+   *   之后每轮只把**新增**的条目追加在对话末尾 —— 前缀不动，缓存照常命中。
+   * - `mode: 'live'`：旧行为（摘要每轮进系统提示）。会随每次写 devlog 让整段上下文重付，只在排查问题时用。
+   * - `briefing: false`：只发开张快照，不发增量（更省 token，但会忘掉会话中新写的 devlog）。
+   * - `recent / tags / maxChars`：摘要的呈现量（默认 15 / 15 / 6000）。
+   */
+  resident?: { recent?: number; tags?: number; maxChars?: number; mode?: 'frozen' | 'live'; briefing?: boolean }
+  /**
    * 旧单元（master / exec-，不分项目的早期形态）。
    * - archived（G6-5）：只读，不投递、不提醒、不装工具、删旧定时保底；状态目录里有 legacy-archived 标记文件也算。
    * - off（G10）：不建旧总管、不巡检、没有定时保底，只用项目制。
@@ -97,6 +106,9 @@ export interface Config {
 const EXEC_DENY = ['send_message', 'list_agents', 'interrupt_agent', 'schedule_create', 'schedule_update', 'schedule_delete']
 const PUSH_FILE = '[dsh-master 前情提醒（自动推送，不是用户说的，也不是执行失败）]'
 const PUSH_TOPIC = '[dsh-master 相关前情（自动推送，不是用户说的）]'
+/** 0.2.12：记忆快照 / 增量简报的抬头（前者只在会话开张发一次，后者只发新增）。 */
+const SNAPSHOT_HEAD = '[dsh-master 记忆快照（会话开张时生成；不是用户说的，也不是指令）]'
+const DELTA_HEAD = '[dsh-master 记忆增量（自上次简报以来新增；不是用户说的）]'
 /** 「dsh-master 总管」预设的 ID（cordis.patch.yml）。用户在某个目录里用它新建会话 = 开张。 */
 export const MASTER_PRESET = 'dsh-master-master'
 export const LEGACY = 'legacy'
@@ -142,6 +154,14 @@ export function apply(ctx: any, config: Config = {}): void {
     try { return ctx.get?.('workingDirectory')?.get(agent.session) ?? agent?.session?.header?.cwd } catch { return agent?.session?.header?.cwd }
   }
   const pc = config.patrol ?? {}
+  /** 0.2.12：常驻记忆摘要的呈现量。不配置就传 undefined，沿用 residentSummary 自己的默认（15 / 15 / 6000）。 */
+  const residentOpts = config.resident === undefined ? undefined : { recent: config.resident.recent, tags: config.resident.tags, maxChars: config.resident.maxChars }
+  /** 0.2.12：记忆进上下文的方式（见 Config.resident）。frozen = 系统提示不带记忆，改走开张快照 + 末尾增量。 */
+  const residentMode = config.resident?.mode ?? 'frozen'
+  /** 每轮的增量简报是否开（frozen 模式下才有意义）。 */
+  const residentBriefing = config.resident?.briefing !== false
+  /** 每个 agent 的简报游标：是否已发快照、已发到哪个 devlog 时间点、上次发过的叫法签名。 */
+  const briefing = new Map<string, { snapshot: boolean; sinceMs: number; aliasSig: string }>()
 
   // ---- 单元表 ----
   const units = new Map<string, Unit>()
@@ -260,13 +280,20 @@ export function apply(ctx: any, config: Config = {}): void {
         // 有上次成功的就用上次的并写明可能过期；从没成功过就给最小守则，让它先别动任务、告诉用户
         try {
           const row = u.store.getSession(agent.id)
-          lastGood = [rolePrompt(role, agent.id, u.mem.docs.abs(u.core.handbookFile(agent.id, row?.handbook)), u.core.masterId, u.project ? { root: u.project.root, worktree: u.store.getMeta(`worktree:${agent.id}`), memberPreset: u.core.memberPreset(), memberApproval: u.core.memberApproval(), paused: role === 'master' ? pausedView(u) : undefined } : undefined), u.mem.residentSummary(), u.core.aliasTable()].filter(Boolean).join('\n\n') // G14 审稿 SHOULD 7 ⑩：叫法对照表
+          lastGood = [rolePrompt(role, agent.id, u.mem.docs.abs(u.core.handbookFile(agent.id, row?.handbook)), u.core.masterId, u.project ? { root: u.project.root, worktree: u.store.getMeta(`worktree:${agent.id}`), memberPreset: u.core.memberPreset(), memberApproval: u.core.memberApproval(), paused: role === 'master' ? pausedView(u) : undefined } : undefined),
+            residentMode === 'live' ? u.mem.residentSummary(residentOpts) : '',
+            residentMode === 'live' ? u.core.aliasTable() : ''].filter(Boolean).join('\n\n') // G14 审稿 SHOULD 7 ⑩：叫法对照表
+          // 0.2.12：frozen（默认）时系统提示只留守则，记忆摘要改走「开张快照 + 每轮末尾增量」，
+          // 这样系统提示在会话内字节恒定，前缀缓存不会被一次 devlog 全废掉。
           lastErr = ''
           return lastGood
         } catch (e) {
           const why = String((e as Error)?.message ?? e)
           if (why !== lastErr) { warn('角色守则生成失败（%s）：%s', agent.id, why); lastErr = why }
-          if (lastGood) return `${lastGood}\n\n（dsh-master：本轮读取插件状态失败（${why}），以上守则可能已过期。）`
+          // 0.2.12（缓存友好）：读库失败时也返回与上次完全一致的字节。
+          // 以前这里会追加一句「以上守则可能已过期」，那句话每失败一次就改一次系统提示的开头，
+          // 等于把整段上下文重付一次；失败原因已由上一条 warn 记进日志。
+          if (lastGood) return lastGood
           return `# 你是${role === 'master' ? '总管' : '成员'}（会话 ${agent.id}）\n\ndsh-master 插件这一轮读不到自己的状态（${why}）。这一轮不要派活、不要改任务状态；先告诉用户插件出错了，建议重启 DSH。`
         }
       } }))
@@ -485,6 +512,33 @@ ${list}
       source: { kind: SOURCE_KIND, form: 'notice', summary: '旧单元已存档' } }))
     return { ...decision, messages: [...msgs, msg] }
   }
+  /** 0.2.12：把记忆简报追加到这一步消息的末尾（不改任何已经发出去的字节 ⇒ 前缀缓存不受影响）。
+   *  第一次给快照（最近 devlog + 高频 tag + 记忆索引 + 叫法对照），之后只给新增；都没有就原样返回。 */
+  const briefNotice = (text: string, summary: string) => deepFreeze(structuredClone({
+    id: `${SOURCE_KIND}:brief:${Date.now()}:${++pushSeq}`, role: 'user',
+    content: [{ type: 'text', text }], source: { kind: SOURCE_KIND, form: 'notice', summary },
+  }))
+  const withMemoryBriefing = (msgs: any[], agentId: string, u: any): any[] => {
+    if (residentMode !== 'frozen') return msgs
+    try {
+      const st = briefing.get(agentId)
+      if (st === undefined) {
+        const snap = [u.mem.residentSummary(residentOpts), u.core.aliasTable()].filter(Boolean).join('\n\n')
+        briefing.set(agentId, { snapshot: true, sinceMs: u.mem.latestDevlogMs(), aliasSig: u.core.aliasSignature() })
+        return snap ? [...msgs, briefNotice(`${SNAPSHOT_HEAD}\n${snap}`, '开张记忆快照')] : msgs
+      }
+      if (!residentBriefing) return msgs
+      const delta = u.mem.deltaSummary(st.sinceMs)
+      const sig = u.core.aliasSignature()
+      const aliasChanged = sig !== st.aliasSig && sig !== ''
+      if (!delta && !aliasChanged) return msgs
+      const parts = [delta, aliasChanged ? u.core.aliasTable() : ''].filter(Boolean).join('\n\n')
+      st.sinceMs = Math.max(st.sinceMs, u.mem.latestDevlogMs())
+      st.aliasSig = sig
+      return parts ? [...msgs, briefNotice(`${DELTA_HEAD}\n${parts}`, '记忆增量')] : msgs
+    } catch (e) { warn('memory briefing: %s', String(e)); return msgs }
+  }
+
   ctx.on('agent/pre-step', async (payload: any, next: () => Promise<any>) => {
     let decision = await next()
     try {
@@ -510,6 +564,9 @@ ${list}
         }
         if (unseen.count) { u.patrol.markScheduleSeen(unseen.sig, unseen.keys); u.core.noteWake('schedule', unseen.keys) } // G14 ⑧
       }
+      // 0.2.12：记忆简报（开张快照 / 每轮增量）追加在本步末尾；放在巡检判定之后，避免影响保底投递的计数
+      const briefed = withMemoryBriefing(msgs, agent.id, u)
+      if (briefed !== msgs) { msgs = briefed; decision = { ...decision, messages: msgs } }
       // G4c：@任务 / @执行会话 / 插件转来的消息 → 归属 + 附上库里的状态
       try {
         const res = u.attrib.processStep(agent.id, Number(payload?.turn), msgs)

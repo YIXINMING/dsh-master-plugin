@@ -130,6 +130,27 @@ describe('回忆与自动推送查询', () => {
     expect(sum.length).toBeLessThanOrEqual(3000)
     expect(sum).toContain('记忆层摘要')
   })
+  // 0.2.12：增量简报用（每轮只把新条目追加在对话末尾，不动前缀 ⇒ 不废缓存）
+  it('增量摘要：只给游标之后新增的；没有新增 ⇒ 空串', () => {
+    const cursor = s.mem.latestDevlogMs()
+    expect(s.mem.deltaSummary(cursor)).toBe('')
+    s.clock.advance(60_000)
+    s.mem.devlogAdd(entry({ slug: 'after-cursor', tags: ['delta-a', 'delta-b', 'delta-c'], files_touched: ['/w/after-cursor.ts'] }))
+    const d = s.mem.deltaSummary(cursor)
+    expect(d).toContain('记忆增量')
+    expect(d).toContain('after-cursor')
+    expect(d).not.toContain('g3-memory-layer') // 游标之前的旧条目不重复播
+  })
+  it('增量摘要：超过 max 就截断并说明还剩几条', () => {
+    const cursor = s.mem.latestDevlogMs()
+    for (let i = 0; i < 5; i++) {
+      s.clock.advance(60_000)
+      s.mem.devlogAdd(entry({ slug: `delta-${i}`, tags: [`delta${i}-a`, `delta${i}-b`, `delta${i}-c`], files_touched: [`/w/delta-${i}.ts`] }))
+    }
+    const d = s.mem.deltaSummary(cursor, { max: 2 })
+    expect(d).toContain('delta-4')
+    expect(d).toContain('还有 3 条未显示')
+  })
 })
 
 describe('一致性核对与带外改动', () => {
